@@ -186,4 +186,12 @@ export function requestHasValidOrigin(request, env = process.env) {
   return origin === expectedOrigin || (fetchSite === 'same-origin' && origin === requestUrl.origin);
 }
 
+export function dashboardLoginDestination(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || /[\\\u0000-\u0020]/.test(value)) return '/';
+  const base = 'https://dashboard.invalid';
+  const target = new URL(value, base);
+  return value.startsWith('//') || target.origin !== base || target.pathname.startsWith('//') || target.pathname.startsWith('/login')
+    ? '/' : `${target.pathname}${target.search}${target.hash}`;
+}
+
 export function dashboardSessionLifetimeSeconds() { return SESSION_SECONDS; }

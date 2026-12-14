@@ -4,9 +4,24 @@ import XLSX from 'xlsx';
 import { unzipSync, strFromU8 } from 'fflate';
 import { liveSalesProfit } from '../services/liveSalesProfit.mjs';
 import { salesProfitWorkbook, writeSalesProfitWorkbook } from '../services/salesProfitWorkbook.mjs';
+import { parseHandlingRate } from '../services/salesProfitHandling.mjs';
 import schema from '../services/salesProfitExportSchema.json' with { type: 'json' };
 const rows = Array.from({ length: 125 }, (_, i) => ({ 'amazon-order-id': `001-${i}`, 'purchase-date': '2026-11-01T12:30:00Z', 'order-status': 'Shipped', 'sales-channel': 'Amazon.com', 'fulfillment-channel': 'Amazon', asin: 'B123', sku: '001-SKU', quantity: 1, currency: 'USD', 'item-price': '20', 'shipping-price': 2, 'item-tax': 1, 'shipping-tax': 0, 'item-promotion-discount': 1, 'ship-promotion-discount': 0 }));
-const data = () => liveSalesProfit({ rows, coverageStart: '2026-01-01', coverageEnd: '2026-11-18', pulledAt: '2026-11-18T00:00:00Z' }, null, null, new URLSearchParams({ startDate: '2026-11-01', endDate: '2026-11-10' }));
+const data = (handlingPerUnit = '2') => liveSalesProfit({ rows, coverageStart: '2026-01-01', coverageEnd: '2026-11-18', pulledAt: '2026-11-18T00:00:00Z' }, null, null, new URLSearchParams({ startDate: '2026-11-01', endDate: '2026-11-10', handlingPerUnit }));
+test('custom handling rate updates cost, profit, product detail and workbook', () => {
+  const result = data('3.25');
+  const metric = label => result.metrics.find(entry => entry.label === label).current;
+  assert.equal(metric('Handling Charges'), 406.25);
+  assert.equal(metric('Included Estimated Cost'), 406.25);
+  assert.equal(metric('Provisional Profit'), 2218.75);
+  assert.equal(metric('Provisional Profit Margin'), 2218.75 / 2625);
+  assert.deepEqual(result.tables.Product_Performance.rows[0].slice(-2), [406.25, 2218.75]);
+  const book = salesProfitWorkbook(result);
+  assert.match(book.Sheets.Dashboard.A2.v, /\$3\.25\/unit/);
+  assert.equal(book.Sheets.Dashboard.M6.v, 2218.75);
+  assert.equal(data('0').metrics.find(entry => entry.label === 'Handling Charges').current, 0);
+  for (const invalid of ['', '-1', '1.001', 'NaN', '1e2']) assert.equal(parseHandlingRate(invalid), null);
+});
 test('export matches reference sheet sequence and column sequence, retaining all rows', () => {
   const book = salesProfitWorkbook(data(), { financeError: 'Access denied' });
   assert.deepEqual(book.SheetNames.slice(0, schema.length + 1), ['Dashboard', ...schema.map(spec => spec.name)]);

@@ -1,6 +1,6 @@
-import { stat } from 'node:fs/promises';
 import { resolveSalesProfitStock } from './salesProfitStock.mjs';
 import { join } from 'node:path';
+import { stat } from 'node:fs/promises';
 import { monitorRoot, readJson, atomicJson } from './amazonMonitorStore.mjs';
 export function previousSalesProfitPeriod(params, now = new Date()) {
   const end = params.get('endDate') || now.toISOString().slice(0,10);
@@ -15,15 +15,54 @@ export async function previousSalesProfitStock(params) {
   return date?readJson(join(monitorRoot(),'stock-history',date+'.json')):null;
 }
 
+export async function salesProfitStockForRange(params, now = new Date()) {
+  const end = params.get('endDate') || now.toISOString().slice(0, 10);
+  const start = params.get('startDate') || new Date(Date.parse(end) - 29 * 86400000).toISOString().slice(0, 10);
+  const previous = previousSalesProfitPeriod(params, now);
+  const { dates } = await readJson(join(monitorRoot(), 'stock-history-index.json'), { dates: [] });
+  const currentDate = selectStockSnapshotDate(dates, start, end);
+  const previousDate = selectStockSnapshotDate(dates, previous.start, previous.end);
+  const snapshot = date => date ? readJson(join(monitorRoot(), 'stock-history', date + '.json')) : null;
+  const [currentSnapshot, previousSnapshot] = await Promise.all([snapshot(currentDate), snapshot(previousDate)]);
+  return (latest, history) => {
+    const latestDate = String(latest?.capturedAt || '').slice(0, 10);
+    const current = latestDate >= start && latestDate <= end && latestDate >= (currentDate || '') ? latest : currentSnapshot;
+    return { ...current, previousSnapshot, history };
+  };
+}
+
+// Retain only coverage metadata so pagination does not decrypt every archive.
+let financeIndex;
+async function financeFileVersion(file) {
+  try {
+    const { ino, size, mtimeMs, ctimeMs } = await stat(file);
+    return [ino, size, mtimeMs, ctimeMs];
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
 export async function salesProfitFinanceForRange(params) {
-  const testFile=join(monitorRoot(),'sales-profit-test-finances.json');
-  if(await stat(testFile).catch(()=>null))return readJson(testFile);
-  const historyFile=join(monitorRoot(),'sales-profit-finances-history.json'), currentFile=join(monitorRoot(),'sales-profit-finances.json');
-  const [historyInfo,currentInfo]=await Promise.all([stat(historyFile).catch(()=>null),stat(currentFile).catch(()=>null)]);
-  const start=params.get('startDate')||new Date(Date.now()-29*86400000).toISOString().slice(0,10);
-  const recentStart=new Date(Date.now()-59*86400000).toISOString().slice(0,10);
-  if(currentInfo&&(!historyInfo||currentInfo.mtimeMs>historyInfo.mtimeMs&&start>=recentStart))return readJson(currentFile);
-  return historyInfo?readJson(historyFile):readJson(currentFile);
+  const now = new Date();
+  const end = params.get('endDate') || now.toISOString().slice(0, 10);
+  const previous = previousSalesProfitPeriod(params, now);
+  const root = monitorRoot();
+  const files = ['sales-profit-finances', 'sales-profit-finances-history', 'sales-profit-test-finances'].map(name => join(root, name + '.json'));
+  const version = JSON.stringify([root, await Promise.all(files.map(financeFileVersion))]);
+  const overlap = (source, start, finish) => Math.max(0, Math.min(Date.parse(source.end), Date.parse(finish)) - Math.max(Date.parse(source.start), Date.parse(start)) + 86400000) || 0;
+  const score = source => overlap(source, previous.start, end);
+  const compare = (a, b) => score(b) - score(a) || String(b.pulledAt || '').localeCompare(String(a.pulledAt || ''));
+  if (financeIndex?.version === version) {
+    const selected = [...financeIndex.sources].sort(compare)[0];
+    if (!selected) return null;
+    const source = await readJson(selected.file);
+    if (source) return source;
+    // A snapshot can expire without its file changing. Re-evaluate the alternatives.
+  }
+  const sources = (await Promise.all(files.map(async file => ({ file, source: await readJson(file) })))).filter(entry => entry.source);
+  financeIndex = { version, sources: sources.map(({ file, source: { start, end, pulledAt } }) => ({ file, start, end, pulledAt })) };
+  return sources.sort((a, b) => compare(a.source, b.source))[0]?.source || null;
 }
 
 export async function captureSalesProfitStock(catalog, inventory) {

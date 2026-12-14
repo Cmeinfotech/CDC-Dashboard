@@ -17,7 +17,7 @@ Status: code hardening implemented; production authorization and operational com
 
 ## Required setup before production
 
-The application authenticator enrollment and local password login were removed at the owner's request. With LOCAL_DASHBOARD_ACCESS=true, the development server bound to 127.0.0.1 opens the dashboard directly. Non-loopback requests, cross-site requests and production cannot use this mode. Existing data remains in the dashboard namespace. This convenience mode is not certification of Amazon compliance; managed device controls, encryption and access restrictions still need verification.
+The current application requires sign-in even for local development. It accepts configured dashboard password sessions or verified identity tokens with MFA. Managed device controls, encryption and access restrictions still need verification for the production deployment.
 
 Production retains verified identity and HTTPS gates. Existing organization or infrastructure access controls can satisfy the deployment design; no particular authenticator app is mandated by this code.
 

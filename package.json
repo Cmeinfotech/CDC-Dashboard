@@ -10,7 +10,7 @@
     "dev": "vite dev --port 3000",
     "build": "vinext build",
     "start": "vinext start",
-    "test": "npm run build && node --test --test-isolation=none tests/rendered-html.test.mjs tests/amazon-monitor.test.mjs tests/amazon-tracking-changes.test.mjs tests/admin-reverse.test.mjs tests/security.test.mjs tests/amazon-search.test.mjs tests/amazon-sync-resilience.test.mjs tests/amazon-sync-status.test.mjs",
+    "test": "npm run build && node --test --test-isolation=none \"tests/*.test.mjs\"",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
     "admin:setup": "node scripts/configure-main-admin.mjs",

@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ProductReviewCards from "./ProductReviewCards";
 import ProductPerformanceSummary from "./ProductPerformanceSummary";
 import { productPerformanceDetails, matchesPerformanceFilter, type PerformanceFilter, type PerformanceCatalog } from "../utils/productPerformance";
@@ -68,19 +68,31 @@ import {
   mergeAsinChange,
   processExcelUpload,
 } from "../services/dashboardService";
-import AmazonMonitor from "./AmazonMonitor";
-import AmazonAccountHealth from "./AmazonAccountHealth";
-import AmazonSalesProfit from "./AmazonSalesProfit";
-import AmazonProductCatalog from "./AmazonProductCatalog";
 import DashboardNotifications, { useDashboardNotifications } from "./DashboardNotifications";
-import AdminUsers from "./AdminUsers";
 import ProductThumbnail from "./ProductThumbnail";
 import DashboardLogoutButton from "./DashboardLogoutButton";
 import KpiCard from "./KpiCard";
 import { GlobalDateRangeFilter, getAvailableDateRange, useGlobalDateRange } from "./GlobalDateRange";
+import { CalendarDateField } from "./CalendarDateField";
 import type { Product } from "../mocks/dashboardData";
 
-type Page = "notifications" | "users" | "salesProfit" | "accountHealth" | "analytics" | "productPerformance" | "productCatalog" | "allSales" | "orders" | "tracking" | "attributes" | "changeHistory";
+function matchesProductAsin(product: Product, record: {
+  asin?: string; childAsin?: string; parentAsin?: string; current?: string; previous?: string; currentAsin?: string; previousAsins?: string[];
+}) {
+  const normalize = (value?: string) => String(value || "").trim().toUpperCase();
+  const asins = new Set([product.parent, ...product.children.map(child => child.asin)].map(normalize).filter(Boolean));
+  return [record.asin, record.childAsin, record.parentAsin, record.current, record.previous, record.currentAsin, ...(record.previousAsins || [])]
+    .some(asin => asins.has(normalize(asin)));
+}
+
+const AmazonMonitor = lazy(() => import("./AmazonMonitor"));
+const AmazonAccountHealth = lazy(() => import("./AmazonAccountHealth"));
+const AmazonSalesProfit = lazy(() => import("./AmazonSalesProfit"));
+const AmazonInventoryRestock = lazy(() => import("./AmazonInventoryRestock"));
+const AmazonProductCatalog = lazy(() => import("./AmazonProductCatalog"));
+const AdminUsers = lazy(() => import("./AdminUsers"));
+
+type Page = "notifications" | "users" | "salesProfit" | "inventory" | "accountHealth" | "analytics" | "productPerformance" | "productCatalog" | "allSales" | "orders" | "tracking" | "attributes" | "changeHistory";
 type AccountId = "cdc" | "nana-jewellers";
 type Toast = {
   id: number;
@@ -100,6 +112,7 @@ const NAV = [
   { id: "orders" as Page, label: "Orders", icon: Receipt },
   { id: "accountHealth" as Page, label: "Amazon Account Health", icon: ShieldCheck },
   { id: "salesProfit" as Page, label: "Sales & Profit", icon: Receipt },
+  { id: "inventory" as Page, label: "Inventory & Restock", icon: Boxes },
   { id: "changeHistory" as Page, label: "Change History", icon: History },
   { id: "users" as Page, label: "User Management", icon: Users },
 ];
@@ -151,6 +164,9 @@ function AccountSwitcher({ account, collapsed, onChange }: { account: AccountId;
     </button>
     {open && <div className="account-menu" role="menu">
       <span>Switch account</span>
+      {process.env.NEXT_PUBLIC_VR_DASHBOARD_URL
+        ? <a className="account-external-link" href={process.env.NEXT_PUBLIC_VR_DASHBOARD_URL} target="_blank" rel="noopener noreferrer" role="menuitem">CLT P · VR Dashboard ↗</a>
+        : <button type="button" role="menuitem" disabled title="Set NEXT_PUBLIC_VR_DASHBOARD_URL to enable">CLT P · VR Dashboard</button>}
       {(Object.keys(ACCOUNTS) as AccountId[]).map((id) => <button key={id} type="button" className={id === account ? "active" : ""} onClick={() => { onChange(id); setOpen(false); }} role="menuitem">
         <span className="account-badge">{ACCOUNTS[id].initials}</span><span><b>{ACCOUNTS[id].name}</b><small>{id === account ? "Current workspace" : "Open workspace"}</small></span>{id === account && <Check size={15} />}
       </button>)}
@@ -262,7 +278,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
   const [account, setAccount] = useState<AccountId>("cdc");
   const [amazonLastRefresh, setAmazonLastRefresh] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [productNavOpen, setProductNavOpen] = useState(true);
+  const [productNavOpen, setProductNavOpen] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [loading, setLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState("");
@@ -297,10 +313,14 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
     setLoading(true);
     setTracking(null);
     const requestedPage = window.location.pathname.startsWith('/amazon/sales-profit') ? 'salesProfit' : window.location.pathname.startsWith('/amazon/account-health') ? 'accountHealth'
+      : /^\/amazon\/inventory(?:\/|$)/.test(window.location.pathname) ? 'inventory'
       : window.location.pathname === '/amazon/product' ? 'productCatalog'
       : window.location.pathname.startsWith('/amazon/') ? 'tracking'
       : new URLSearchParams(window.location.search).get("page");
-    const initialPage: Page = requestedPage === "notifications" ? "notifications" : requestedPage === "users" ? "users" : account === "cdc" ? requestedPage === "salesProfit" ? "salesProfit" : requestedPage === "accountHealth" ? "accountHealth" : requestedPage === "attributes" ? "attributes" : requestedPage === "allSales" ? "allSales" : requestedPage === "orders" ? "orders" : requestedPage === "tracking" ? "tracking" : requestedPage === "productPerformance" ? "productPerformance" : requestedPage === "productCatalog" ? "productCatalog" : "analytics" : "analytics";
+    const initialPage: Page = requestedPage === "notifications" || requestedPage === "users"
+      ? requestedPage
+      : account === "cdc" && [...NAV, ...PRODUCT_NAV].some(item => item.id === requestedPage)
+        ? requestedPage as Page : "analytics";
     setVisitedPages(new Set<Page>([initialPage]));
     setPage(initialPage);
     refreshData();
@@ -381,6 +401,11 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
     };
   }, [account, globalQuery, loading, needsTracking, tracking]);
   const openPage = useCallback((nextPage: Page) => {
+    if (nextPage === "inventory") {
+      if (window.location.pathname !== "/amazon/inventory") window.location.href = "/amazon/inventory";
+      setMobileNav(false);
+      return;
+    }
     if (children) {
       window.location.href = `/?page=${encodeURIComponent(nextPage)}`;
       return;
@@ -402,6 +427,14 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
     window.addEventListener("dashboard-open-page", handlePageRequest);
     return () => window.removeEventListener("dashboard-open-page", handlePageRequest);
   }, [openPage]);
+  const navigatePage = (event: React.MouseEvent<HTMLButtonElement>, destination: Page) => {
+    if (event.ctrlKey || event.metaKey) {
+      const href = destination === 'inventory' ? '/amazon/inventory' : '/?page=' + destination;
+      window.open(href, '_blank', 'noopener');
+      return;
+    }
+    openPage(destination);
+  };
   const changeAccount = (accountId: AccountId) => {
     if (accountId === account) return;
     setAccount(accountId);
@@ -424,6 +457,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
     users: ["User Management", "Create dashboard users and assign their access."],
     accountHealth: ["Amazon Account Health", ""],
     salesProfit: ["Sales & Profit", ""],
+    inventory: ["Inventory & Restock", ""],
     changeHistory: ["Change History", "See who made each recorded change and what changed."],
     analytics: ["Sales Analytics", ""],
     productPerformance: ["Product Performance", "Compare sales, orders, units, and growth for each parent product."],
@@ -443,23 +477,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
     orders: ["Orders", "Review order date, status, product, quantity, and item price."],
   };
   const mergedAliasesForProduct = (product: Product) => {
-    const productName = product.name.trim().toLowerCase();
-    const parentSku = String((product as any).parentSku || "").trim().toLowerCase();
-    const childSkus = new Set(
-      product.children
-        .map((child: any) => String(child.sku || "").trim().toLowerCase())
-        .filter(Boolean),
-    );
-    const belongsToProduct = (record: any) => {
-      const recordName = String(record.product || "").trim().toLowerCase();
-      const recordParentSku = String(record.parentSku || "").trim().toLowerCase();
-      const recordSku = String(record.sku || "").trim().toLowerCase();
-      return (
-        (recordName && recordName === productName) ||
-        (parentSku && recordParentSku === parentSku) ||
-        (recordSku && childSkus.has(recordSku))
-      );
-    };
+    const belongsToProduct = (record: any) => matchesProductAsin(product, record);
     const aliases = new Set<string>();
     for (const change of tracking?.asinChanges || []) {
       if (!belongsToProduct(change)) continue;
@@ -477,7 +495,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
   const productGlobalResults: Product[] =
     data && queryText
       ? data.products.filter((p: Product) =>
-            `${p.name} ${p.parent} ${(p as any).parentSku || ""} ${p.category} ${p.children.map((c) => `${c.asin} ${c.label} ${(c as any).sku || ""} ${(c as any).title || ""}`).join(" ")} ${mergedAliasesForProduct(p).join(" ")}`
+            [p.parent, ...p.children.map(child => child.asin), ...mergedAliasesForProduct(p)].join(" ")
               .toLowerCase()
               .includes(queryText),
           )
@@ -504,7 +522,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
         })),
       ]
         .filter((record: any) =>
-          `${record.product} ${record.sku || ""} ${record.current} ${record.previous}`
+          `${record.current} ${record.previous}`
             .toLowerCase()
             .includes(queryText),
         )
@@ -569,7 +587,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
             className={page === "analytics" ? "active" : ""}
             aria-label="Sales Analytics"
             title={collapsed ? "Sales Analytics" : undefined}
-            onClick={() => openPage("analytics")}
+            onClick={event => navigatePage(event, "analytics")}
           >
             <BarChart3 size={19} />
             {!collapsed && <span>Sales Analytics</span>}
@@ -594,7 +612,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
                   className={`product-nav-child ${page === item.id ? "active" : ""}`}
                   aria-label={item.label}
                   title={collapsed ? item.label : undefined}
-                  onClick={() => openPage(item.id)}
+                  onClick={event => navigatePage(event, item.id)}
                 >
                   <item.icon size={19} />
                   {!collapsed && <span>{item.label}</span>}
@@ -602,15 +620,13 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
               ))}
             </div>}
           </div>
-          {NAV.filter(item => item.id !== "analytics" && (account === "cdc" || (item.id !== "accountHealth" && item.id !== "salesProfit")) && (item.id !== "users" || canManageUsers)).map((item) => (
+          {NAV.filter(item => item.id !== "analytics" && (account === "cdc" || !["accountHealth", "salesProfit", "inventory"].includes(item.id)) && (item.id !== "users" || canManageUsers)).map((item) => (
             <button
               key={item.id}
               className={page === item.id ? "active" : ""}
               aria-label={item.label}
               title={collapsed ? item.label : undefined}
-              onClick={() => {
-                openPage(item.id);
-              }}
+              onClick={event => navigatePage(event, item.id)}
             >
               <item.icon size={19} />
               {!collapsed && <span>{item.label}</span>}
@@ -643,13 +659,13 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
           >
             <Menu size={20} />
           </button>
-          <div className="global-search global-search-live">
+          {page !== "inventory" && <div className="global-search global-search-live">
             <Search size={17} />
             <input
               value={globalQuery}
               onChange={(e) => setGlobalQuery(e.target.value)}
-              placeholder="Search ASIN, SKU or product title…"
-              aria-label="Search ASIN, SKU or product title"
+              placeholder="Search ASIN…"
+              aria-label="Search ASIN"
             />
             {globalQuery && (
               <button
@@ -697,7 +713,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
                 )}
               </div>
             )}
-          </div>
+          </div>}
           <nav className="topbar-nav" aria-label="Workspace actions">
             <AmazonSyncIndicator lastRefresh={amazonLastRefresh} />
             <button
@@ -705,7 +721,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
               className={`topbar-notifications ${page === "notifications" ? "active" : ""}`}
               aria-label={`Open notifications, ${notificationCount} active alerts`}
               title="Notifications"
-              onClick={() => openPage("notifications")}
+              onClick={event => navigatePage(event, "notifications")}
             >
               <Bell size={17} />
               {notificationCount > 0 && <span className="topbar-notification-badge" aria-hidden="true">{notificationCount > 99 ? "99+" : notificationCount}</span>}
@@ -713,11 +729,12 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
             <DashboardLogoutButton />
           </nav>
         </header>
-        <div className="dashboard-fixed-filters">
-          <GlobalDateRangeFilter products={data?.products || []} defaultRange={getAvailableDateRange(data)} />
-        </div>
+        {page !== "inventory" && <div className="dashboard-fixed-filters">
+          <GlobalDateRangeFilter products={data?.products?.length ? data.products : undefined} defaultRange={getAvailableDateRange(data)} />
+        </div>}
         <div className={`page-wrap${children ? ' dashboard-route-content' : ''}${page === 'salesProfit' ? ' sales-profit-route' : ''}${page === 'accountHealth' ? ' account-health-route' : ''}`}>
-          {children || <>
+          <Suspense fallback={<DashboardSkeleton />}>
+          {children || (page === "inventory" && <AmazonInventoryRestock />) || <>
           <div className="breadcrumbs">
             Workspace <ChevronRight size={13} /> <span>{titles[page][0]}</span>
           </div>
@@ -773,6 +790,7 @@ export default function DashboardApp({ children }: { children?: React.ReactNode 
             </>
           )}
           </>}
+          </Suspense>
         </div>
       </main>
       {mobileNav && (
@@ -1106,7 +1124,7 @@ function AnalyticsPage({
   const rows = productRows
     .filter((p: any) => !performanceOnly || matchesPerformanceFilter(p, performanceFilter))
     .filter((p: any) =>
-      `${p.name} ${p.parent} ${p.category} ${p.children.map((c: any) => `${c.asin} ${c.sku || ""}`).join(" ")} ${p.sku || ""} ${[...(attentionCatalog?.products || [])].filter(item => item.asin === p.parent || item.parentAsins?.includes(p.parent) || p.children.some((child: any) => child.asin === item.asin)).map(item => item.sku || "").join(" ")}`
+      [p.parent, ...p.children.map((child: any) => child.asin)].join(" ")
         .toLowerCase()
         .includes(query.toLowerCase()),
     )
@@ -1204,7 +1222,7 @@ function AnalyticsPage({
                       dataKey="label"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fontSize: 10, fill: "#718096" }}
+                      tick={{ fontSize: 11, fill: "#718096" }}
                       interval="preserveStartEnd"
                     />
                     <YAxis
@@ -1212,7 +1230,7 @@ function AnalyticsPage({
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(v) => money(v)}
-                      tick={{ fontSize: 10, fill: "#718096" }}
+                      tick={{ fontSize: 11, fill: "#718096" }}
                       width={76}
                     />
                     <YAxis
@@ -1221,7 +1239,7 @@ function AnalyticsPage({
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(value) => Number(value).toLocaleString("en-US")}
-                      tick={{ fontSize: 10, fill: "#718096" }}
+                      tick={{ fontSize: 11, fill: "#718096" }}
                       width={62}
                     />
                     <ChartTooltip content={<SalesPerformanceTooltip />} />
@@ -1322,7 +1340,7 @@ function AnalyticsPage({
                   setQuery(e.target.value);
                   setPageNo(1);
                 }}
-                placeholder="Search name, ASIN or SKU…"
+                placeholder="Search ASIN…"
                 aria-label="Search product performance"
               />
             </div>
@@ -1553,13 +1571,13 @@ function AllProductSalesPage({
     (!selectedProductParents.length || selectedProductParents.includes(r.parentAsin)) &&
     (parentFilters.length === 0 || parentFilters.includes(r.parentAsin)) &&
     (childFilters.length === 0 || childFilters.includes(r.childAsin)) &&
-    `${r.parentAsin} ${r.childAsin} ${r.title}`.toLowerCase().includes(query.toLowerCase()),
+    `${r.parentAsin} ${r.childAsin}`.toLowerCase().includes(query.toLowerCase()),
   );
   const orderRows = (ordersView ? queriedOrderRecords : data.orderRecords || []).map((record: any) => ({ ...record, ...productDetailsFor(record) })).filter((record: any) => {
     const date = recordDate({ orderDate: record.orderDate });
     return (!globalRangeActive || Boolean(date && date >= startDate && date <= endDate)) &&
       (!selectedProductParents.length || selectedProductParents.includes(record.parentAsin));
-  }).filter((record: any) => `${record.orderId || record.amazonOrderId || record["amazon-order-id"] || ""} ${record.parentAsin || ""} ${record.childAsin || record.asin || ""} ${record.sku || ""} ${record.title || record.productName || record["product-name"] || ""} ${record.status || record.orderStatus || record["order-status"] || ""}`.toLowerCase().includes(query.toLowerCase()))
+  }).filter((record: any) => `${record.orderId || record.amazonOrderId || record["amazon-order-id"] || ""} ${record.parentAsin || ""} ${record.childAsin || record.asin || ""}`.toLowerCase().includes(query.toLowerCase()))
     .sort((a: any, b: any) => String(b.orderDate || "").localeCompare(String(a.orderDate || "")));
   const filteredParents = new Set(rows.map((r: any) => r.parentAsin));
   const filteredData = { ...data, salesRecords: rows, products: (data.products || []).filter((product: any) => filteredParents.has(product.parent)) };
@@ -1619,7 +1637,7 @@ function AllProductSalesPage({
                   setQuery(e.target.value);
                   setPage(1);
                 }}
-                placeholder={ordersView ? "Search order ID, ASIN, SKU or product…" : "Search parent, child ASIN or product…"}
+                placeholder={ordersView ? "Search order ID or ASIN…" : "Search parent or child ASIN…"}
               />
             </div>
             <button className="secondary dashboard-export-button" onClick={exportWorkbook}>
@@ -1970,7 +1988,7 @@ function ProductDetailsPage({
           <FileSpreadsheet size={16} />
           <span>
             <b>Monthly source data.</b> Upload a dated Order Export with a
-            matching ASIN or SKU to unlock real Daily and Weekly detail views.
+            matching ASIN to unlock real Daily and Weekly detail views.
           </span>
         </div>
       )}
@@ -2016,7 +2034,7 @@ function ProductDetailsPage({
                   dataKey="label"
                   axisLine={false}
                   tickLine={false}
-                  tick={{ fontSize: 10, fill: "#718096" }}
+                  tick={{ fontSize: 11, fill: "#718096" }}
                   interval="preserveStartEnd"
                 />
                 <YAxis
@@ -2024,7 +2042,7 @@ function ProductDetailsPage({
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(v) => money(v)}
-                  tick={{ fontSize: 10, fill: "#718096" }}
+                  tick={{ fontSize: 11, fill: "#718096" }}
                   width={76}
                 />
                 <YAxis
@@ -2033,7 +2051,7 @@ function ProductDetailsPage({
                   axisLine={false}
                   tickLine={false}
                   tickFormatter={(value) => Number(value).toLocaleString("en-US")}
-                  tick={{ fontSize: 10, fill: "#718096" }}
+                  tick={{ fontSize: 11, fill: "#718096" }}
                   width={62}
                 />
                 <ChartTooltip content={<SalesPerformanceTooltip />} />
@@ -2477,12 +2495,7 @@ function TrackingPage({
     : data.products).filter((product: any) => !selectedProductParents.length || selectedProductParents.includes(product.parent));
   const selectedProductRecords = (rows: any[]) => rows.filter((row: any) => {
     if (!selectedProductParents.length) return true;
-    const product = data.products.find((candidate: any) => selectedProductParents.includes(candidate.parent) && (
-      String(row.product || "").trim().toLowerCase() === String(candidate.name || "").trim().toLowerCase() ||
-      String(row.parentSku || "").trim().toLowerCase() === String(candidate.parentSku || "").trim().toLowerCase() ||
-      (candidate.children || []).some((child: any) => [child.asin, child.sku].some((value) => value && [row.asin, row.current, row.previous, row.sku].some((id) => String(id || "").toUpperCase() === String(value).toUpperCase())))
-    ));
-    return Boolean(product);
+    return data.products.some((candidate: Product) => selectedProductParents.includes(candidate.parent) && matchesProductAsin(candidate, row));
   });
   const filteredMissing = selectedProductRecords((data.missingAsins || []).filter((row: any) => isInGlobalRange(row.detectedAt || row.detected || row.date)));
   const filteredChanges = selectedProductRecords(changes.filter((row: any) => isInGlobalRange(row.detectedAt || row.detected || row.date)));
@@ -2497,23 +2510,7 @@ function TrackingPage({
           mergedAt: c.detected,
         }));
   const mergedAliasesForCatalogProduct = (p: any) => {
-    const productName = String(p.name || "").trim().toLowerCase();
-    const parentSku = String(p.parentSku || "").trim().toLowerCase();
-    const childSkus = new Set(
-      (p.children || [])
-        .map((child: any) => String(child.sku || "").trim().toLowerCase())
-        .filter(Boolean),
-    );
-    const belongsToProduct = (record: any) => {
-      const recordName = String(record.product || "").trim().toLowerCase();
-      const recordParentSku = String(record.parentSku || "").trim().toLowerCase();
-      const recordSku = String(record.sku || "").trim().toLowerCase();
-      return (
-        (recordName && recordName === productName) ||
-        (parentSku && recordParentSku === parentSku) ||
-        (recordSku && childSkus.has(recordSku))
-      );
-    };
+    const belongsToProduct = (record: any) => matchesProductAsin(p, record);
     const aliases = [
       ...filteredChanges.filter(belongsToProduct).flatMap((change: any) => [
         { asin: change.current, role: "Latest ASIN", status: change.status },
@@ -2539,23 +2536,7 @@ function TrackingPage({
   const matchedMergedPairForCatalogProduct = (p: any, query: string) => {
     const normalizedQuery = normalizeAsin(query);
     if (!normalizedQuery) return null;
-    const productName = String(p.name || "").trim().toLowerCase();
-    const parentSku = String(p.parentSku || "").trim().toLowerCase();
-    const childSkus = new Set(
-      (p.children || [])
-        .map((child: any) => String(child.sku || "").trim().toLowerCase())
-        .filter(Boolean),
-    );
-    const belongsToProduct = (record: any) => {
-      const recordName = String(record.product || "").trim().toLowerCase();
-      const recordParentSku = String(record.parentSku || "").trim().toLowerCase();
-      const recordSku = String(record.sku || "").trim().toLowerCase();
-      return (
-        (recordName && recordName === productName) ||
-        (parentSku && recordParentSku === parentSku) ||
-        (recordSku && childSkus.has(recordSku))
-      );
-    };
+    const belongsToProduct = (record: any) => matchesProductAsin(p, record);
     const pairs = [
       ...filteredChanges.filter(belongsToProduct).map((change: any) => ({
         latest: normalizeAsin(change.current),
@@ -2583,7 +2564,7 @@ function TrackingPage({
     const mergedAliases = mergedAliasesForCatalogProduct(p).map(
       (alias: any) => alias.asin,
     );
-    return `${p.name} ${p.parent} ${p.category} ${p.children.map((c: any) => `${c.asin} ${c.label} ${c.status}`).join(" ")} ${mergedAliases.join(" ")}`
+    return [p.parent, ...p.children.map((child: any) => child.asin), ...mergedAliases].join(" ")
       .toLowerCase()
       .includes(catalogQuery.toLowerCase());
   });
@@ -2851,12 +2832,12 @@ function TrackingPage({
         .find(Boolean) || "";
     const rows = catalogProducts.flatMap((parent: any) => {
       const parentMatches = !query || matches(
-        `${parent.name} ${parent.parent} ${parent.parentSku} ${parent.familyId}`,
+        parent.parent,
       );
       const selectedChildren = parent.children.filter((child: any) =>
         parentMatches ||
         !query ||
-        matches(`${child.asin} ${child.sku} ${child.label} ${child.title}`),
+        matches(child.asin),
       );
       return selectedChildren.flatMap((child: any) =>
         records
@@ -3120,7 +3101,7 @@ function TrackingPage({
                   setCatalogQuery(e.target.value);
                   setCatalogPage(1);
                 }}
-                placeholder="Search product, ASIN or attribute…"
+                placeholder="Search ASIN…"
               />
             </div>
             <button className="secondary dashboard-export-button" onClick={exportCatalog}>
@@ -3331,13 +3312,13 @@ function TrackingPage({
                       dataKey="m"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fontSize: 9, fill: "#718096" }}
+                      tick={{ fontSize: 11, fill: "#718096" }}
                     />
                     <YAxis
                       axisLine={false}
                       tickLine={false}
                       width={42}
-                      tick={{ fontSize: 9, fill: "#718096" }}
+                      tick={{ fontSize: 11, fill: "#718096" }}
                       tickFormatter={(value) =>
                         Number(value) >= 1000
                           ? `$${Math.round(Number(value) / 1000)}k`
@@ -3471,7 +3452,7 @@ function MissingAsinView({
   const [page, setPage] = useState(1);
   const pageSize = 15;
   const filtered = rows.filter((r) =>
-    `${r.asin} ${r.sku} ${r.title} ${r.parentSku}`
+    `${r.asin}`
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
@@ -3557,7 +3538,7 @@ function MissingAsinView({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search ASIN, SKU or product…"
+              placeholder="Search ASIN…"
             />
           </div>
         </div>
@@ -3609,7 +3590,7 @@ function MissingAsinView({
             }
             body={
               rows.length
-                ? "Try another ASIN, SKU, or product name."
+                ? "Try another ASIN."
                 : "Upload a new Product Catalog to compare it with the previous catalog."
             }
           />
@@ -3704,9 +3685,7 @@ function AttributeChangesView({
   };
   const filtered = rows.filter((r) => {
     const changes = getChanges(r);
-    const searchable = `${r.asin} ${r.sku} ${r.parentSku} ${r.product || ""} ${r.title || ""} ${changes
-      .map((c: any) => `${c.field} ${c.previous} ${c.current}`)
-      .join(" ")}`.toLowerCase();
+    const searchable = String(r.asin || "").toLowerCase();
     const date = detectedDate(r.detectedAt);
     const statusMatches =
       changeStatus === "All changes" ||
@@ -3869,7 +3848,7 @@ function AttributeChangesView({
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search ASIN, SKU, attribute or value…"
+              placeholder="Search ASIN…"
             />
           </div>
         </div>
@@ -3889,30 +3868,14 @@ function AttributeChangesView({
               <option>Removed</option>
             </select>
           </label>
-          <label>
-            <span>Detected from</span>
-            <input
-              type="date"
-              value={detectedFrom}
-              max={detectedTo || undefined}
-              onChange={(event) => {
-                setDetectedFrom(event.target.value);
-                setPage(1);
-              }}
-            />
-          </label>
-          <label>
-            <span>Detected to</span>
-            <input
-              type="date"
-              value={detectedTo}
-              min={detectedFrom || undefined}
-              onChange={(event) => {
-                setDetectedTo(event.target.value);
-                setPage(1);
-              }}
-            />
-          </label>
+          <CalendarDateField label="Detected from" value={detectedFrom} max={detectedTo || undefined} onChange={(date) => {
+            setDetectedFrom(date);
+            setPage(1);
+          }} />
+          <CalendarDateField label="Detected to" value={detectedTo} min={detectedFrom || undefined} onChange={(date) => {
+            setDetectedTo(date);
+            setPage(1);
+          }} />
           {(query || changeStatus !== "All changes" || detectedFrom || detectedTo) && (
             <button
               type="button"
@@ -3993,7 +3956,7 @@ function AttributeChangesView({
             }
             body={
               rows.length
-                ? "Try another ASIN, SKU, attribute, or value."
+                ? "Try another ASIN."
                 : "Upload a new Product Catalog to compare all attributes with the previous catalog."
             }
           />
@@ -4282,25 +4245,7 @@ function TrackingRecordsView({
       ].filter(Boolean).join("; "),
     };
   };
-  const searchableValues = (record: any) => {
-    if (kind !== "history")
-      return [
-        ...config.values(record),
-        record.product,
-        record.parentAsins,
-        record.sku,
-      ];
-    const context = historyContext(record);
-    return [
-      ...config.values(record),
-      context.parentAsin,
-      context.parentSku,
-      context.familyId,
-      context.previous,
-      context.current,
-      context.changedAsinType,
-    ];
-  };
+  const searchableValues = (record: any) => [record.asin, record.parent, record.parentAsin, record.childAsin, record.parentAsins, record.current, record.previous, record.currentAsin, record.previousAsins];
   const reportRows = kind === "parents"
     ? rows.filter((row: any) => {
         const summary = parentSummary(row);
@@ -4504,7 +4449,7 @@ function TrackingRecordsView({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search details…"
+              placeholder="Search ASIN…"
             />
           </div>
         </div>
@@ -4677,9 +4622,9 @@ function UploadPage({
         </div>
         <label className="import-range-toggle"><input type="checkbox" checked={limitToDateRange} onChange={(e) => setLimitToDateRange(e.target.checked)} /><span /> Limit import by date</label>
         {limitToDateRange && <div className="import-date-fields">
-          <label>Start date<input type="date" value={importStartDate} max={importEndDate || undefined} onChange={(e) => setImportStartDate(e.target.value)} /></label>
+          <CalendarDateField label="Start date" value={importStartDate} max={importEndDate || undefined} onChange={setImportStartDate} />
           <span>to</span>
-          <label>End date<input type="date" value={importEndDate} min={importStartDate || undefined} onChange={(e) => setImportEndDate(e.target.value)} /></label>
+          <CalendarDateField label="End date" value={importEndDate} min={importStartDate || undefined} onChange={setImportEndDate} />
         </div>}
         <div className="upload-safeguard"><ShieldCheck /><span><b>Upload safeguard</b> 25 MB and 75,000 rows per file. Large datasets should be split into smaller uploads.</span></div>
       </section>

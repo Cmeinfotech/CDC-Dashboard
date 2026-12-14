@@ -5,11 +5,11 @@ import mysql from 'mysql2/promise';
 import { minimizeAmazonData, readAmazonJson } from '../services/amazonDataSecurity.mjs';
 import { monitorState } from '../services/amazonMonitorStore.mjs';
 import { catalogTrackingChanges } from '../services/catalogTrackingDiff.mjs';
+import { mysqlConnectionOptions } from '../services/mysqlConnection.mjs';
 
 const env = { ...parseEnv(await fs.readFile('.env', 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error))), ...process.env };
 for (const key of ['AMAZON_DATA_KEY', 'AMAZON_MONITOR_DATA_DIR', 'AMAZON_ACCESS_REVOKED', 'AMAZON_DATA_RETENTION_DAYS']) if (env[key]) process.env[key] = env[key];
-for (const key of ['DB_HOST', 'DB_USER', 'DB_NAME']) if (!env[key]) throw Error(`${key} is required to synchronize Amazon data into the dashboard database.`);
-if (env.DB_PASSWORD === undefined) throw Error('DB_PASSWORD is required to synchronize Amazon data into the dashboard database.');
+const databaseOptions = mysqlConnectionOptions(env);
 
 const userId = env.CDC_DATA_OWNER_ID || 'dashboard::cdc';
 const source = path.join(process.cwd(), 'outputs', 'amazon-cdc');
@@ -17,7 +17,7 @@ const catalog = await readAmazonJson(path.join(source, 'catalog.json'), null);
 const orders = await readAmazonJson(path.join(source, 'order-report.json'), null);
 if (!catalog?.rows?.length || !orders?.rows?.length) throw Error('A completed Amazon catalog and order-history pull is required before dashboard synchronization.');
 
-const connection = await mysql.createConnection({ host: env.DB_HOST, port: Number(env.DB_PORT || 3306), user: env.DB_USER, password: env.DB_PASSWORD, database: env.DB_NAME, charset: 'utf8mb4' });
+const connection = await mysql.createConnection(databaseOptions);
 const chunk = (values, size = 250) => Array.from({ length: Math.ceil(values.length / size) }, (_, index) => values.slice(index * size, (index + 1) * size));
 const id = () => crypto.randomUUID();
 const text = value => value == null ? '' : String(value);

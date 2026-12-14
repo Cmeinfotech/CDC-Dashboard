@@ -350,6 +350,53 @@ export function buildProducts(business: typeof snapshotRows.$inferSelect[], cata
   });
 }
 
+type SnapshotRow = typeof snapshotRows.$inferSelect;
+type OrderDateRange = { startDate: string; endDate: string };
+
+function normalizeOrderRecords(orders: SnapshotRow[], catalog: SnapshotRow[], parentByChildAsin: Map<string, string>, amazonOrdersOnly: boolean): Record<string, any>[] {
+  const catalogContextByAsin = new Map<string, { title: string; parentAsin: string }>(catalog.filter(row => row.asin).map(row => {
+    const item = jsonRecord(row.data);
+    return [row.asin, {
+      title: catalogField(item, ["Title", "Product Name", "Item Name", "Product Title"]),
+      parentAsin: row.parentAsin || "",
+    }] as [string, { title: string; parentAsin: string }];
+  }));
+  return orders.map(row => {
+    const childAsin = textValue(row.data.childAsin) || row.asin;
+    const catalogContext = catalogContextByAsin.get(childAsin);
+    return {
+      ...row.data,
+      orderDate: importDateKey(row.data.orderDate),
+      childAsin,
+      // On the live CDC dashboard the saved US Amazon catalog is authoritative;
+      // order report titles can use a different locale for the same ASIN.
+      title: amazonOrdersOnly ? catalogContext?.title || childAsin : textValue(row.data.title) || catalogContext?.title || "",
+      parentAsin: parentByChildAsin.get(childAsin) || (amazonOrdersOnly ? childAsin : catalogContext?.parentAsin || ""),
+    };
+  });
+}
+
+function orderRecordDetails(orderRecords: Record<string, any>[], range?: OrderDateRange) {
+  let startDate: string | null = null;
+  let endDate: string | null = null;
+  const matchingOrders = [];
+  for (const row of orderRecords) {
+    const date = textValue(row.orderDate);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      if (!startDate || date < startDate) startDate = date;
+      if (!endDate || date > endDate) endDate = date;
+    }
+    if (!range || (date >= range.startDate && date <= range.endDate)) matchingOrders.push(row);
+  }
+  const total = matchingOrders.length;
+  return {
+    orderRecords: total > 10_000 ? matchingOrders.slice(-10_000) : matchingOrders,
+    orderRecordsTotal: total,
+    orderRecordsTruncated: total > 10_000,
+    orderCoverage: { startDate, endDate },
+  };
+}
+
 export function buildAnalytics(business: typeof snapshotRows.$inferSelect[], products: ReturnType<typeof buildProducts>, catalog: typeof snapshotRows.$inferSelect[] = [], orders: typeof snapshotRows.$inferSelect[] = [], amazonOrdersOnly = false, amazonParentByChild = new Map<string, string>(), orderDateRange?: { startDate: string; endDate: string }) {
   const analyticsBusiness = amazonOrdersOnly ? [] : business;
   const monthKey = (value: string) => importDateKey(value) || value;
@@ -390,26 +437,7 @@ export function buildAnalytics(business: typeof snapshotRows.$inferSelect[], pro
     ...catalog.filter(row => row.asin).map(row => [row.asin, row.parentAsin || row.asin] as [string, string]),
     ...business.filter(row => row.asin && row.parentAsin).map(row => [row.asin, row.parentAsin] as [string, string]),
   ]);
-  const catalogContextByAsin = new Map<string, { title: string; parentAsin: string }>(catalog.filter(row => row.asin).map(row => {
-    const item = jsonRecord(row.data);
-    return [row.asin, {
-      title: catalogField(item, ["Title", "Product Name", "Item Name", "Product Title"]),
-      parentAsin: row.parentAsin || "",
-    }] as [string, { title: string; parentAsin: string }];
-  }));
-  const orderRecords: Record<string, any>[] = orders.map(row => {
-    const childAsin = textValue(row.data.childAsin) || row.asin;
-    const catalogContext = catalogContextByAsin.get(childAsin);
-    return {
-      ...row.data,
-      orderDate: importDateKey(row.data.orderDate),
-      childAsin,
-      // On the live CDC dashboard the saved US Amazon catalog is authoritative;
-      // order report titles can use a different locale for the same ASIN.
-      title: amazonOrdersOnly ? catalogContext?.title || childAsin : textValue(row.data.title) || catalogContext?.title || "",
-      parentAsin: parentByChildAsin.get(childAsin) || (amazonOrdersOnly ? childAsin : catalogContext?.parentAsin || ""),
-    };
-  });
+  const orderRecords = normalizeOrderRecords(orders, catalog, parentByChildAsin, amazonOrdersOnly);
   const dailyOrderRecords = new Map<string, Record<string, unknown>>();
   if (!dailyTotals.size && orders.length) {
     for (const row of orderRecords) {
@@ -536,16 +564,6 @@ export function buildAnalytics(business: typeof snapshotRows.$inferSelect[], pro
     childMetricsByAsin.set(asin, summary);
   }
   const childMetrics = Object.fromEntries(childMetricsByAsin);
-  // Keep the shared dashboard response compact. The Orders page requests its
-  // selected interval so older orders are not lost behind the detail-row cap.
-  const orderDates = orderRecords.map(row => textValue(row.orderDate)).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)).sort();
-  const orderCoverage = { startDate: orderDates[0] || null, endDate: orderDates.at(-1) || null };
-  const selectedOrderRecords = orderDateRange
-    ? orderRecords.filter(row => textValue(row.orderDate) >= orderDateRange.startDate && textValue(row.orderDate) <= orderDateRange.endDate)
-    : orderRecords;
-  const orderRecordsTotal = selectedOrderRecords.length;
-  const orderRecordsTruncated = selectedOrderRecords.length > 10_000;
-  const dashboardOrderRecords = orderRecordsTruncated ? selectedOrderRecords.slice(-10_000) : selectedOrderRecords;
   if (amazonOrdersOnly) {
     for (const row of monthlyOrderRecords.values()) {
       const parent = textValue(row.parentAsin);
@@ -558,25 +576,26 @@ export function buildAnalytics(business: typeof snapshotRows.$inferSelect[], pro
       metrics[parent] = totals;
     }
   }
-  return { products, monthlySales, dailySales, dailySalesRecords: [...dailyOrderRecords.values()], metrics, childMetrics, granularity: dailySales.length ? "daily" : "monthly", salesRecords: monthlyOrderRecords.size ? [...monthlyOrderRecords.values()] : amazonOrdersOnly ? [] : businessSalesRecords, businessSalesRecords, catalogRecords: catalog.map(row => ({ asin: row.asin, sku: textValue(row.data["Parent SKU"]), ...row.data })), orderRecords: dashboardOrderRecords, orderRecordsTotal, orderRecordsTruncated, orderCoverage };
+  return { products, monthlySales, dailySales, dailySalesRecords: [...dailyOrderRecords.values()], metrics, childMetrics, granularity: dailySales.length ? "daily" : "monthly", salesRecords: monthlyOrderRecords.size ? [...monthlyOrderRecords.values()] : amazonOrdersOnly ? [] : businessSalesRecords, businessSalesRecords, catalogRecords: catalog.map(row => ({ asin: row.asin, sku: textValue(row.data["Parent SKU"]), ...row.data })), ...orderRecordDetails(orderRecords, orderDateRange) };
 }
 
-export async function dashboardData(userId: string, orderDateRange?: { startDate: string; endDate: string }) {
-  await expireAccountData(userId);
-  const { rows: orders } = await amazonOrderHistoryRows(userId);
-  // Live dashboard figures are sourced only from the saved Amazon order pull.
-  const amazonOrders = orders;
-  let amazonPulledProducts: any[] = [];
-  if (userId.endsWith("::cdc")) {
-    try {
-      const state = await monitorState();
-      amazonPulledProducts = state.dashboardRun?.products || state.run?.products || [];
-    } catch {
-      // Continue with the saved Amazon order pull; missing catalog details should
-      // not cause manual workbook rows to be substituted into the live dashboard.
-    }
+async function dashboardCatalogProducts(userId: string) {
+  if (!userId.endsWith("::cdc")) return [];
+  try {
+    const state = await monitorState({ includeHistory: false });
+    return state.dashboardRun?.products || state.run?.products || [];
+  } catch {
+    // The saved Amazon orders remain available if the catalog cannot be read.
+    return [];
   }
-  const pulledProductByAsin = new Map(amazonPulledProducts.filter(product => product.asin).map(product => [textValue(product.asin), product]));
+}
+
+async function dashboardSources(userId: string) {
+  await expireAccountData(userId);
+  const [{ rows: amazonOrders }, amazonPulledProducts] = await Promise.all([
+    amazonOrderHistoryRows(userId),
+    dashboardCatalogProducts(userId),
+  ]);
   const amazonParentByChild = new Map<string, string>();
   for (const product of amazonPulledProducts) {
     const asin = textValue(product.asin);
@@ -598,6 +617,17 @@ export async function dashboardData(userId: string, orderDateRange?: { startDate
       data: { Title: textValue(product.title), "Image URL": image, Category: attributeText("item_type_keyword") || attributeText("product_type"), Brand: attributeText("brand") },
     };
   }) as unknown as typeof snapshotRows.$inferSelect[];
+  return { amazonOrders, amazonCatalog, amazonParentByChild };
+}
+
+export async function dashboardOrderDetails(userId: string, range: OrderDateRange) {
+  const { amazonOrders, amazonCatalog, amazonParentByChild } = await dashboardSources(userId);
+  return orderRecordDetails(normalizeOrderRecords(amazonOrders, amazonCatalog, amazonParentByChild, true), range);
+}
+
+export async function dashboardData(userId: string) {
+  const { amazonOrders, amazonCatalog, amazonParentByChild } = await dashboardSources(userId);
+  const pulledProductByAsin = new Map(amazonCatalog.map(product => [product.asin, textValue(product.data.Title)]));
   const amazonOrderProductSource = amazonOrders.filter(row => textValue(row.data.childAsin || row.asin)).map(row => {
     const asin = textValue(row.data.childAsin || row.asin);
     const pulledProduct = pulledProductByAsin.get(asin);
@@ -605,11 +635,11 @@ export async function dashboardData(userId: string, orderDateRange?: { startDate
       ...row,
       asin,
       parentAsin: amazonParentByChild.get(asin) || asin,
-      data: { ...jsonRecord(row.data), childAsin: asin, title: textValue(pulledProduct?.title) || asin },
+      data: { ...jsonRecord(row.data), childAsin: asin, title: pulledProduct || asin },
     };
   }) as typeof amazonOrders;
   const products = buildProducts(amazonOrderProductSource, amazonCatalog, "Latest Amazon product pull");
-  return buildAnalytics([], products, amazonCatalog, amazonOrders, true, amazonParentByChild, orderDateRange);
+  return buildAnalytics([], products, amazonCatalog, amazonOrders, true, amazonParentByChild);
 }
 
 export async function mergeChange(userId: string, id: string, actor = "Unknown user") {

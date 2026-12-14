@@ -22,6 +22,7 @@ export async function loadAmazonSyncStatus(root = monitorRoot()) {
     syncStatus: workerRunning ? 'running' : automation?.status === 'running' ? 'interrupted' : automation?.status || (warnings.length ? 'unavailable' : null),
     lastError: automation?.lastError || null,
     lastFinishedAt: automation?.lastFinishedAt || null,
+    lastStartedAt: automation?.lastStartedAt || null,
     nextRunAt: automation?.nextRunAt || null,
     intervalMinutes: automation?.intervalMinutes || 30,
     stage: progress?.stage || null,

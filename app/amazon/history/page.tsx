@@ -42,7 +42,7 @@ export default function AsinHistoryPage() {
   const selectedProducts = data?.run?.products.filter(product => !selectedProductParents.length || selectedProductParents.includes(product.asin) || product.parentAsins.some(parent => selectedProductParents.includes(parent))) || [];
   const selectedAsins = new Set([...selectedProductParents, ...selectedProducts.flatMap(product => [product.asin, ...product.parentAsins])]);
   const events = (data?.changes || []).filter(c => {
-    if (selectedProductParents.length && !selectedProducts.some(product => product.sku === c.sku || product.asin === c.asin || product.parentAsins.includes(c.asin) || selectedAsins.has(String(c.previous)) || selectedAsins.has(String(c.current)))) return false;
+    if (selectedProductParents.length && !selectedProducts.some(product => product.asin === c.asin || product.parentAsins.includes(c.asin) || selectedAsins.has(String(c.previous)) || selectedAsins.has(String(c.current)))) return false;
     if (!['asin', 'family', 'missing', 'added'].includes(c.kind)) return false;
     if (c.asin === asin || c.kind === 'asin' && (c.previous === asin || c.current === asin)) return true;
     return c.kind === 'family' && c.field === 'childAsins' && list(c.previous).includes(asin) !== list(c.current).includes(asin);

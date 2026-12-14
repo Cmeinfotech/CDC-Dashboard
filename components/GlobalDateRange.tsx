@@ -1,13 +1,16 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Layers3, Search, X } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { CalendarDays, Check, ChevronDown, Layers3, Search, X } from "lucide-react";
+import { compactDate, dateKey, DateRangeCalendar, monthLabel } from "./DateRangeCalendar";
 
 type DateRange = {
   availableRange: { startDate: string; endDate: string };
   setAvailableRange: (startDate: string, endDate: string) => void;
   startDate: string;
   endDate: string;
+  rangeRevision: number;
   draftStartDate: string;
   draftEndDate: string;
   selectedProductParents: string[];
@@ -19,15 +22,20 @@ type DateRange = {
 
 const GlobalDateRangeContext = createContext<DateRange | null>(null);
 
-export function GlobalDateRangeProvider({ children }: { children: React.ReactNode }) {
+export function GlobalDateRangeProvider({ children, initialRange }: {
+  children: React.ReactNode;
+  initialRange?: { startDate: string; endDate: string };
+}) {
   const [availableRange, setAvailableRangeState] = useState({ startDate: "", endDate: "" });
   const setAvailableRange = useCallback((startDate: string, endDate: string) => setAvailableRangeState(current => current.startDate === startDate && current.endDate === endDate ? current : { startDate, endDate }), []);
-  const [range, setRange] = useState({ startDate: "", endDate: "" });
-  const [draftRange, setDraftRange] = useState({ startDate: "", endDate: "" });
+  const scoped = initialRange !== undefined;
+  const [range, setRange] = useState(initialRange ?? { startDate: "", endDate: "" });
+  const [rangeRevision, setRangeRevision] = useState(0);
+  const [draftRange, setDraftRange] = useState(range);
   const [selectedProductParents, setSelectedProductParentsState] = useState<string[]>([]);
   useEffect(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("cdc-dashboard-date-range") || "null");
+      const saved = scoped ? null : JSON.parse(localStorage.getItem("cdc-dashboard-date-range") || "null");
       if (saved && typeof saved.startDate === "string" && typeof saved.endDate === "string") {
         const restored = { startDate: saved.startDate, endDate: saved.endDate };
         // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -40,34 +48,42 @@ export function GlobalDateRangeProvider({ children }: { children: React.ReactNod
         setSelectedProductParentsState(savedProducts);
       }
     } catch { /* Ignore unavailable or malformed saved filter state. */ }
+  }, [scoped]);
+  const setSelectedProductParents = useCallback((parents: string[]) => {
+    setSelectedProductParentsState(parents);
+    try { localStorage.setItem("cdc-dashboard-product-selection", JSON.stringify(parents)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
   }, []);
   const value = useMemo(
     () => ({
       ...range,
+      rangeRevision,
       availableRange,
       setAvailableRange,
       draftStartDate: draftRange.startDate,
       draftEndDate: draftRange.endDate,
       selectedProductParents,
       setDraftDateRange: (startDate: string, endDate: string) => setDraftRange({ startDate, endDate }),
-      setSelectedProductParents: (parents: string[]) => {
-        setSelectedProductParentsState(parents);
-        try { localStorage.setItem("cdc-dashboard-product-selection", JSON.stringify(parents)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
-      },
+      setSelectedProductParents,
       applyDateRange: (startDate: string, endDate: string) => {
         const appliedRange = { startDate, endDate };
         setRange(appliedRange);
+        setRangeRevision(revision => revision + 1);
         setDraftRange(appliedRange);
-        try { localStorage.setItem("cdc-dashboard-date-range", JSON.stringify(appliedRange)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
+        if (!scoped) {
+          try { localStorage.setItem("cdc-dashboard-date-range", JSON.stringify(appliedRange)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
+        }
       },
       clearDateRange: () => {
         const cleared = { startDate: "", endDate: "" };
         setDraftRange(cleared);
         setRange(cleared);
-        try { localStorage.setItem("cdc-dashboard-date-range", JSON.stringify(cleared)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
+        setRangeRevision(revision => revision + 1);
+        if (!scoped) {
+          try { localStorage.setItem("cdc-dashboard-date-range", JSON.stringify(cleared)); } catch { /* The in-memory filter still works when storage is unavailable. */ }
+        }
       },
     }),
-    [range, draftRange, selectedProductParents, availableRange, setAvailableRange],
+    [range, rangeRevision, draftRange, selectedProductParents, setSelectedProductParents, availableRange, setAvailableRange, scoped],
   );
 
   return <GlobalDateRangeContext.Provider value={value}>{children}</GlobalDateRangeContext.Provider>;
@@ -82,7 +98,9 @@ export function useGlobalDateRange() {
 type ProductOption = { parent: string; name: string; children?: { asin: string; label?: string }[] };
 
 export function GlobalProductFilter({ products }: { products: ProductOption[] }) {
-  const { selectedProductParents, setSelectedProductParents } = useGlobalDateRange();
+  const { selectedProductParents: savedParents, setSelectedProductParents } = useGlobalDateRange();
+  const singleProduct = usePathname() === "/amazon/sales-profit/details";
+  const selectedProductParents = singleProduct ? savedParents.slice(-1) : savedParents;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
@@ -91,18 +109,26 @@ export function GlobalProductFilter({ products }: { products: ProductOption[] })
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, []);
-  const matches = products.filter((product) => `${product.name} ${product.parent} ${(product.children || []).map((child) => child.asin).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const toggle = (parent: string) => setSelectedProductParents(selectedProductParents.includes(parent) ? selectedProductParents.filter((value) => value !== parent) : [...selectedProductParents, parent]);
+  const matches = products.filter((product) => `${product.parent} ${(product.children || []).map((child) => child.asin).join(" ")}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const choose = (parent: string) => {
+    if (singleProduct) {
+      setSelectedProductParents([parent]);
+      setOpen(false);
+      return;
+    }
+    setSelectedProductParents(selectedProductParents.includes(parent) ? selectedProductParents.filter((value) => value !== parent) : [...selectedProductParents, parent]);
+  };
+  const selectedProduct = singleProduct ? products.find(product => product.parent === selectedProductParents[0]) : undefined;
   const selectionLabel = selectedProductParents.length ? `${selectedProductParents.length} products selected` : "All products";
   return <div className="global-product-filter" ref={root}>
     <button className="global-product-trigger" type="button" aria-expanded={open} aria-haspopup="listbox" onClick={() => setOpen((value) => !value)}>
-      <Layers3 size={16} aria-hidden="true" /><span><b>Products</b><small>{selectionLabel} · {products.length} available</small></span><ChevronDown size={15} />
+      <Layers3 size={16} aria-hidden="true" /><span><b>Products</b><small title={selectedProduct?.name}>{selectedProduct?.name || (singleProduct ? selectedProductParents[0] : undefined) || selectionLabel}{!singleProduct && ` · ${products.length} available`}</small></span><ChevronDown size={15} />
     </button>
     {open && <div className="global-product-menu">
-      <div className="global-product-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search product or ASIN…" aria-label="Search products" /><kbd>{matches.length}</kbd></div>
-      <div className="global-product-list" role="listbox" aria-multiselectable="true">
-        <button type="button" role="option" aria-selected={!selectedProductParents.length} className={!selectedProductParents.length ? "selected" : ""} onClick={() => setSelectedProductParents([])}><span className="global-product-icon"><Layers3 size={15} /></span><span><b>All products</b><small>Use the full dashboard portfolio</small></span><span className={`global-product-checkbox ${!selectedProductParents.length ? "checked" : ""}`} aria-hidden="true">{!selectedProductParents.length && <Check size={12} />}</span></button>
-        {matches.map(product => { const checked = selectedProductParents.includes(product.parent); return <button type="button" role="option" aria-selected={checked} className={checked ? "selected" : ""} key={product.parent} onClick={() => toggle(product.parent)}><span><b>{product.name}</b><small>{product.parent} · {product.children?.length || 0} child ASINs</small></span><span className={`global-product-checkbox ${checked ? "checked" : ""}`} aria-hidden="true">{checked && <Check size={12} />}</span></button>; })}
+      <div className="global-product-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search parent or child ASIN…" aria-label="Search parent or child ASIN" /><kbd>{matches.length}</kbd></div>
+      <div className="global-product-list" role="listbox" aria-multiselectable={!singleProduct}>
+        <button type="button" role="option" aria-selected={!selectedProductParents.length} className={!selectedProductParents.length ? "selected" : ""} onClick={() => { setSelectedProductParents([]); if (singleProduct) setOpen(false); }}><span className="global-product-icon"><Layers3 size={15} /></span><span><b>All products</b><small>Use the full dashboard portfolio</small></span><span className={`global-product-checkbox ${!selectedProductParents.length ? "checked" : ""}`} aria-hidden="true">{!selectedProductParents.length && <Check size={12} />}</span></button>
+        {matches.map(product => { const checked = selectedProductParents.includes(product.parent); return <button type="button" role="option" aria-selected={checked} className={checked ? "selected" : ""} key={product.parent} onClick={() => choose(product.parent)}><span><b>{product.name}</b><small>{product.parent} · {product.children?.length || 0} child ASINs</small></span><span className={`global-product-checkbox ${checked ? "checked" : ""}`} aria-hidden="true">{checked && <Check size={12} />}</span></button>; })}
         {!matches.length && <p className="global-product-empty">No products match that search.</p>}
       </div>
     </div>}
@@ -161,15 +187,12 @@ export function GlobalDateRangeFilter({ products, defaultRange, showProducts = t
     document.addEventListener("keydown", closeEscape);
     return () => { document.removeEventListener("pointerdown", closeOutside); document.removeEventListener("keydown", closeEscape); };
   }, [pickerMode]);
-  const dateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const today = new Date();
-  const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
-  const calendarCells = Array.from({ length: 42 }, (_, index) => new Date(monthStart.getFullYear(), monthStart.getMonth(), index - ((monthStart.getDay() + 6) % 7) + 1));
   const selectDate = (key: string) => {
-    if (!draftStartDate || draftEndDate || key < draftStartDate) setDraftDateRange(key, "");
+    if (!draftStartDate || draftEndDate) setDraftDateRange(key, "");
     else {
-      setDraftDateRange(draftStartDate, key);
-      applyDateRange(draftStartDate, key);
+      const [first, last] = [draftStartDate, key].sort();
+      applyDateRange(first, last);
       setPickerMode(null);
     }
   };
@@ -193,8 +216,6 @@ export function GlobalDateRangeFilter({ products, defaultRange, showProducts = t
     setPickerMode(null);
   };
   const months = Array.from({ length: 12 }, (_, index) => new Date(today.getFullYear(), today.getMonth() - index, 1));
-  const monthLabel = (date: Date) => date.toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  const compactDate = (value: string) => value ? new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { month: "numeric", day: "numeric", year: "numeric" }) : "";
   const formatPeriodDate = (value: string) => new Date(value + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   const hasDefault = Boolean(defaultRange?.startDate && defaultRange?.endDate);
   const periodLabel = applied ? formatPeriodDate(startDate) + " – " + formatPeriodDate(endDate) : hasDefault ? formatPeriodDate(defaultRange!.startDate) + " – " + formatPeriodDate(defaultRange!.endDate) : "All available dates";
@@ -232,11 +253,7 @@ export function GlobalDateRangeFilter({ products, defaultRange, showProducts = t
           </div>
         </div>}
         {pickerMode === "calendar" && <div className="global-date-calendar-popover" role="dialog" aria-label="Choose dashboard date range">
-          <div className="global-date-calendar">
-            <header><button type="button" aria-label="Previous month" onClick={() => setCalendarMonth(new Date(monthStart.getFullYear(), monthStart.getMonth() - 1, 1))}><ChevronLeft size={17} /></button><b>{monthLabel(monthStart)}</b><button type="button" aria-label="Next month" onClick={() => setCalendarMonth(new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 1))}><ChevronRight size={17} /></button></header>
-            <div className="global-date-calendar-grid">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <small key={day}>{day}</small>)}{calendarCells.map((date) => { const key = dateKey(date); const endpoint = key === draftStartDate || key === draftEndDate; const inRange = draftStartDate && draftEndDate && key > draftStartDate && key < draftEndDate; return <button type="button" key={key} className={`${date.getMonth() !== monthStart.getMonth() ? "is-outside " : ""}${endpoint ? "is-endpoint " : ""}${inRange ? "is-in-range" : ""}`} aria-label={date.toLocaleDateString()} aria-pressed={endpoint} onClick={() => selectDate(key)}>{date.getDate()}</button>; })}</div>
-            <div className="global-date-picker-selection">{draftStartDate ? `${compactDate(draftStartDate)}${draftEndDate ? ` – ${compactDate(draftEndDate)}` : " · Select end date"}` : "Select a range or preset"}</div>
-          </div>
+          <DateRangeCalendar month={calendarMonth} startDate={draftStartDate} endDate={draftEndDate} onMonthChange={setCalendarMonth} onSelect={selectDate} emptyLabel="Select a range or preset" />
         </div>}
       </div>
       <div className="global-date-actions">

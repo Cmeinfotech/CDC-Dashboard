@@ -4,18 +4,19 @@ import { metricChangePresentation } from '../services/salesProfitPresentation.mj
 import { metricComparison } from '../services/metricComparison.mjs';
 
 type Metric = { label: string; current: string | number; previous: string | number };
-type Props = { title: string; metrics: Metric[]; period: string; previousPeriod: string; format: (metric: Metric, value: string | number) => string; href: (label: string) => string; labels: Record<string, string> };
+type Props = { title: string; metrics: Metric[]; period: string; previousPeriod: string; format: (metric: Metric, value: string | number) => string; href: (label: string) => string; labels: Record<string, string>; compact?: boolean };
 function unavailableReason(label: string, previous: boolean) {
-  if (previous && /Listings|In-Stock %/.test(label)) return 'No past snapshot';
+  if (/Listings|In-Stock %/.test(label)) return previous ? 'No past snapshot' : 'No snapshot in range';
   if (label === 'Total Cost') return 'Needs product costs';
   if (label === 'Total Profit' || label === 'Profit Margin') return 'Needs full costs';
   if (['Actual Orders', 'Refund / Return Orders', 'Units per Order'].includes(label)) return 'Needs return matching';
   return 'Unavailable';
 }
-export default function SalesProfitComparisonChart({ title, metrics, period, previousPeriod, format, href, labels }: Props) {
+export default function SalesProfitComparisonChart({ title, metrics, period, previousPeriod, format, href, labels, compact = false }: Props) {
   return <section className="sales-comparison-chart" aria-label={title}>
+    {compact ? <h3 className="sales-order-summary-title">{title}</h3> :
     <header className="sales-comparison-head"><div className="sales-comparison-title"><span><ChartNoAxesCombined size={18} aria-hidden="true" /></span><h3>{title}</h3></div><div className="sales-comparison-legend"><span title={period}><i className="sales-bar-current" />Current</span><span title={previousPeriod}><i className="sales-bar-previous" />Previous</span></div></header>
-    <div className="sales-comparison-periods"><span><i className="sales-bar-current" />{period}</span><span><i className="sales-bar-previous" />{previousPeriod}</span></div>
+    }
     <div className="sales-comparison-rows">{metrics.map(metric => {
       const result = metricComparison(metric);
       const change = metricChangePresentation(metric,result);

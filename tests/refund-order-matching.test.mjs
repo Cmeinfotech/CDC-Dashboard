@@ -17,6 +17,18 @@ test('a zero-quantity source row is not selected as a returned item', () => {
 test('ambiguous positive lines stay unavailable rather than guessing a match', () => {
   assert.equal(match([row('1'), row('1')], finance([event('1')])).available, false);
 });
+test('refund adjustments with the same report item ID exclude one matching line', () => {
+  const rows = [
+    { ...row('1'), 'order-item-id': 'line-1' },
+    { ...row('1'), 'order-item-id': 'line-2' },
+  ];
+  const refund = event('1');
+  refund.event.ShipmentItemAdjustmentList[0].OrderAdjustmentItemId = 'line-2';
+  const result = match(rows, finance([refund, refund]));
+  assert.equal(result.available, true);
+  assert.deepEqual(result.refundedRows, [rows[1]]);
+  assert.deepEqual(result.actualRows, [rows[0]]);
+});
 test('missing coverage is not interpreted as zero refunds', () => {
   assert.equal(match([row('1')], null).available, false);
   assert.equal(match([row('1')], { ...finance([]), start: '2026-11-01' }).available, false);

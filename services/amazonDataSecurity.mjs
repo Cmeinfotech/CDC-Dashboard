@@ -1,6 +1,9 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync, gunzipSync, constants as zlib } from 'node:zlib';
+
+const COMPRESSION_THRESHOLD = 256 * 1024;
 
 function key() {
   const value = process.env.AMAZON_DATA_KEY;
@@ -38,18 +41,26 @@ export function minimizeAmazonData(value) {
 export function sealAmazonData(value, file, now = Date.now()) {
   assertAmazonStorage(); const iv = randomBytes(12); const cipher = createCipheriv('aes-256-gcm', key(), iv);
   const expiresAt = now + retentionDays() * 86400000;
-  cipher.setAAD(Buffer.from(`${path.resolve(file)}:${expiresAt}`));
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(minimizeAmazonData(value)), 'utf8'), cipher.final()]);
-  return JSON.stringify({ format: 'cdc-amazon-aes256gcm-v1', expiresAt, iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex'), ciphertext: ciphertext.toString('base64') });
+  const json = JSON.stringify(minimizeAmazonData(value));
+  const size = Buffer.byteLength(json);
+  const compressed = size >= COMPRESSION_THRESHOLD ? gzipSync(json, { level: zlib.Z_BEST_SPEED }) : null;
+  const encoding = compressed && compressed.length < size ? 'gzip' : undefined;
+  cipher.setAAD(Buffer.from(`${path.resolve(file)}:${expiresAt}${encoding ? ':' + encoding : ''}`));
+  const ciphertext = Buffer.concat([encoding ? cipher.update(compressed) : cipher.update(json, 'utf8'), cipher.final()]);
+  return JSON.stringify({ format: 'cdc-amazon-aes256gcm-v1', expiresAt, encoding, iv: iv.toString('hex'), tag: cipher.getAuthTag().toString('hex'), ciphertext: ciphertext.toString('base64') });
 }
 export function openAmazonData(text, file, fallback = null, now = Date.now()) {
   assertAmazonStorage(); const envelope = JSON.parse(text);
   if (envelope.format !== 'cdc-amazon-aes256gcm-v1') throw Error('Legacy plaintext Amazon data is blocked. Migrate it before use.');
   if (!Number.isSafeInteger(envelope.expiresAt)) throw Error('Invalid encrypted Amazon data.');
   const decipher = createDecipheriv('aes-256-gcm', key(), Buffer.from(envelope.iv, 'hex'));
-  decipher.setAAD(Buffer.from(`${path.resolve(file)}:${envelope.expiresAt}`)); decipher.setAuthTag(Buffer.from(envelope.tag, 'hex'));
-  const value = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]).toString('utf8'));
-  return envelope.expiresAt <= now ? fallback : value;
+  const { encoding } = envelope;
+  if (encoding !== undefined && encoding !== 'gzip') throw Error('Invalid encrypted Amazon data encoding.');
+  decipher.setAAD(Buffer.from(`${path.resolve(file)}:${envelope.expiresAt}${encoding ? ':' + encoding : ''}`));
+  decipher.setAuthTag(Buffer.from(envelope.tag, 'hex'));
+  const payload = Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]);
+  if (envelope.expiresAt <= now) return fallback;
+  return JSON.parse((encoding === 'gzip' ? gunzipSync(payload) : payload).toString('utf8'));
 }
 const pendingReads = new Map();
 export async function readAmazonJson(file, fallback = null) {

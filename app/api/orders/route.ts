@@ -1,6 +1,6 @@
 import { accessGuard } from "../../../services/accessSecurity.mjs";
 import { isDatabaseConfigured } from "../../../db";
-import { dashboardData, requestUserId } from "../../../services/backendService";
+import { dashboardOrderDetails, requestUserId } from "../../../services/backendService";
 
 const emptyResponse = { orderRecords: [], total: 0, truncated: false, orderCoverage: { startDate: null, endDate: null } };
 
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   }
   if (!isDatabaseConfigured()) return Response.json(emptyResponse);
   try {
-    const data = await dashboardData(requestUserId(request), { startDate, endDate });
+    const data = await dashboardOrderDetails(requestUserId(request), { startDate, endDate });
     return Response.json({ orderRecords: data.orderRecords, total: data.orderRecordsTotal, truncated: data.orderRecordsTruncated, orderCoverage: data.orderCoverage });
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";

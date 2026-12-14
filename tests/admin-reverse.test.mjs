@@ -51,7 +51,7 @@ test('reverse restores only selected SKU, audits actor, preserves snapshots and 
   const next = { ...base, id: 'two', capturedAt: '2026-10-21T01:00:00Z', products: newProducts, changes: compareProducts(first, { ...base, products: newProducts }, { runId: 'two', previousRunId: 'one', detectedAt: '2026-10-21T01:00:00Z' }) };
   await commitRun(first); await commitRun(next);
   const id = next.changes[0].id;
-  await reviewChange(id, 'Merged', 'operator');
+  await reviewChange(id, 'Merged', 'operator', 'Verified parent mapping');
   await reverseMerge(id, 'main-admin');
   let state = await monitorState();
   assert.deepEqual(state.dashboardRun.products[0].parentAsins, ['A']);
@@ -60,7 +60,7 @@ test('reverse restores only selected SKU, audits actor, preserves snapshots and 
   assert.equal(state.changes[0].status, 'Reversed');
   assert.deepEqual(state.changes[0].audit.map(e=>[e.action,e.actor]), [['Merged','operator'],['Reversed','main-admin']]);
   await assert.rejects(()=>reverseMerge(id, 'main-admin'), /cannot be reversed/);
-  await reviewChange(id, 'Merged', 'operator');
+  await reviewChange(id, 'Merged', 'operator', 'Verified parent mapping');
   state = await monitorState();
   assert.deepEqual(state.dashboardRun.products[0].parentAsins, ['B']);
   assert.equal(state.changes[0].audit.length, 3);

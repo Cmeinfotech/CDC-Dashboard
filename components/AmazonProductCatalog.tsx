@@ -69,14 +69,14 @@ export default function AmazonProductCatalog({ capturedAt, revision, active = tr
   };
   const groups=new Map<string,{asin:string;parent?:Product;children:Product[]}>();
   for(const p of products)for(const asin of p.parentAsins.length?p.parentAsins:[p.asin]){if(!groups.has(asin))groups.set(asin,{asin,parent:byAsin.get(asin),children:[]});if(p.parentAsins.length)groups.get(asin)!.children.push(p);}
-  const q=query.trim().toLowerCase(); const matches=(p:unknown)=>(JSON.stringify(p) || '').toLowerCase().includes(q);
+  const q=query.trim().toLowerCase(); const matches=(p?:{asin:string})=>!q||Boolean(p?.asin.toLowerCase().includes(q));
   const families=[...groups.values()].filter(g=>g.children.length||g.parent?.parentage==='Parent'); const familyIds=new Set(families.map(g=>g.asin));
-  const entries=[...families.map(g=>({...g,standalone:false})),...products.filter(p=>!p.parentAsins.length&&!familyIds.has(p.asin)).map(p=>({asin:p.asin,parent:p,children:[] as Product[],standalone:true}))].filter(g=>{const groupProducts=[...(g.parent?[g.parent]:[]),...g.children];return (!selectedProductParents.length||selectedProductParents.includes(g.asin))&&matches(g)&&(!listingFilter||groupProducts.some(matchesListing))&&(!stockRiskOnly||groupProducts.some(p=>inventoryAvailable?stockRiskKeys.has(JSON.stringify([p.sku,p.asin])):p.fulfillment==='AMAZON_NA'))&&(!dormantOnly||groupProducts.some(isDormant));}).sort((a,b)=>(a.parent?.title||a.asin).localeCompare(b.parent?.title||b.asin));
+  const entries=[...families.map(g=>({...g,standalone:false})),...products.filter(p=>!p.parentAsins.length&&!familyIds.has(p.asin)).map(p=>({asin:p.asin,parent:p,children:[] as Product[],standalone:true}))].filter(g=>{const groupProducts=[...(g.parent?[g.parent]:[]),...g.children];return (!selectedProductParents.length||selectedProductParents.includes(g.asin))&&(matches(g)||g.children.some(matches))&&(!listingFilter||groupProducts.some(matchesListing))&&(!stockRiskOnly||groupProducts.some(p=>inventoryAvailable?stockRiskKeys.has(JSON.stringify([p.sku,p.asin])):p.fulfillment==='AMAZON_NA'))&&(!dormantOnly||groupProducts.some(isDormant));}).sort((a,b)=>(a.parent?.title||a.asin).localeCompare(b.parent?.title||b.asin));
   const hasCardFilter=Boolean(listingFilter||stockRiskOnly||dormantOnly);
   const catalogFocus=listingFilter?'listing-status':stockRiskOnly?'stock':dormantOnly?'sales-activity':null;
   const matchesCard=(p:Product)=>matchesListing(p)&&(!stockRiskOnly||(inventoryAvailable?stockRiskKeys.has(JSON.stringify([p.sku,p.asin])):p.fulfillment==='AMAZON_NA'))&&(!dormantOnly||isDormant(p));
   const isGroupExpanded=(g:typeof entries[number])=>expanded.includes(g.asin)||Boolean(q&&g.children.some(matches));
-  const matchingChildren=(g:typeof entries[number])=>g.children.filter(matchesCard).filter(p=>!q||matches(g.parent?{...g.parent,childAsins:[]}:undefined)||matches(p)||g.asin.toLowerCase().includes(q));
+  const matchingChildren=(g:typeof entries[number])=>g.children.filter(matchesCard).filter(p=>!q||matches(g.parent)||matches(p)||g.asin.toLowerCase().includes(q));
   const rows=entries.flatMap(g=>[
     ...((!hasCardFilter||(g.parent&&matchesCard(g.parent)))?[{group:g,product:g.parent,child:false}]:[]),
     ...(hasCardFilter||isGroupExpanded(g)?matchingChildren(g).map(product=>({group:g,product,child:true})):[])
@@ -92,7 +92,7 @@ export default function AmazonProductCatalog({ capturedAt, revision, active = tr
   const stockLabel=(p:Product)=>p.fulfillment==='AMAZON_NA'?p.fbaStock?`${p.fbaStock.total} total · ${p.fbaStock.sellable} sellable · ${p.fbaStock.reserved} reserved`:'Not in latest FBA inventory pull':p.fulfillment==='DEFAULT'?'FBM · no FBA stock':'Not returned';
   const listingActivity=(p:Product)=>!dormantCoverageAvailable?'90-day history unavailable':isDormant(p)?'Dormant · no sale in 90 days':p.lastSaleDate?`Selling · last sale ${p.lastSaleDate}`:'Sales history unavailable';
   const detailHref=(product:Product)=>`/amazon/product?asin=${encodeURIComponent(product.asin)}&sku=${encodeURIComponent(product.sku)}&from=catalog`;
-  const toolbar=headingActions?createPortal(<div className="tracking-actions product-catalog-heading-actions"><input aria-label="Search product catalog" placeholder="Search product, ASIN, SKU or attribute…" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/><button className="dashboard-export-button" disabled={!data} onClick={exportCatalog}>Export CSV</button></div>,headingActions):null;
+  const toolbar=headingActions?createPortal(<div className="tracking-actions product-catalog-heading-actions"><input aria-label="Search product catalog" placeholder="Search parent or child ASIN…" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/><button className="dashboard-export-button" disabled={!data} onClick={exportCatalog}>Export CSV</button></div>,headingActions):null;
   return <>{toolbar}<section className="tracking-panel live-product-catalog" aria-label="Product catalog">
     {error?<p role="alert">{error} <button onClick={()=>setRetry(n=>n+1)}>Retry</button></p>:!data?<p>Loading Amazon product catalog…</p>:<>
     <div className="catalog-insight-cards catalog-summary-cards" aria-label="Product catalogue summary">

@@ -32,7 +32,15 @@ export function matchRefundedOrderRecords(rows, finance, startDate, endDate) {
     if (!items.length) { ambiguous++; unresolvedIdentity = true; continue; }
     for (const item of items) {
       // Zero-quantity rows cannot be the returned item; keep them in the source COUNT baseline.
-      const candidates = (item.SellerSKU ? byKey.get(JSON.stringify([event.AmazonOrderId, item.SellerSKU])) || [] : byOrder.get(event.AmazonOrderId)).filter(row => Number(row.quantity ?? row['quantity-purchased']) > 0);
+      let candidates = (item.SellerSKU ? byKey.get(JSON.stringify([event.AmazonOrderId, item.SellerSKU])) || [] : byOrder.get(event.AmazonOrderId)).filter(row => Number(row.quantity ?? row['quantity-purchased']) > 0);
+      if (candidates.length > 1) {
+        // Legacy refund adjustments can carry the report's item ID in OrderAdjustmentItemId.
+        const itemId = item.OrderItemId || item.OrderAdjustmentItemId;
+        if (itemId) {
+          const identified = candidates.filter(row => row['order-item-id'] === itemId);
+          if (identified.length === 1) candidates = identified;
+        }
+      }
       // A cancelled-only item refund does not affect the remaining non-cancelled records.
       if (item.SellerSKU && !candidates.length && rows.some(row => row['amazon-order-id'] === event.AmazonOrderId && row.sku === item.SellerSKU && cancelled(row))) continue;
       if (candidates.length === 1) matched.add(candidates[0]);

@@ -8,10 +8,23 @@ import { amazonFetch, amazonEndpoint, amazonUrl, reportDownloadUrl, retryDelay }
 import { minimizeAmazonData, sealAmazonData, openAmazonData, purgeExpiredAmazonData } from '../services/amazonDataSecurity.mjs';
 import { authEnv, testToken } from './security-fixture.mjs';
 import { boundedBytes } from '../services/boundedBody.mjs';
+import { mysqlConnectionOptions } from '../services/mysqlConnection.mjs';
 
-test('login-free development is loopback-only and cannot grant production or cross-site access', () => {
+test('the dashboard and sync workers require verified TLS for remote production MySQL', () => {
+  const local = { DB_HOST: 'localhost', DB_USER: 'cdc', DB_PASSWORD: '', DB_NAME: 'cdc' };
+  assert.equal(mysqlConnectionOptions(local).password, '');
+  const remote = { ...local, DB_HOST: 'database.internal', NODE_ENV: 'production' };
+  assert.throws(() => mysqlConnectionOptions(remote), /encrypted database volumes/);
+  const approved = { ...remote, DB_ENCRYPTION_VERIFIED: 'true' };
+  assert.throws(() => mysqlConnectionOptions(approved), /trusted TLS CA/);
+  assert.deepEqual(mysqlConnectionOptions({ ...approved, DB_SSL_CA: 'line1\\nline2' }).ssl, {
+    ca: 'line1\nline2', rejectUnauthorized: true, verifyIdentity: true,
+  });
+});
+
+test('anonymous requests require sign-in even on development loopback', () => {
   const env={NODE_ENV:'development',LOCAL_DASHBOARD_ACCESS:'true'};
-  assert.equal(authenticatedUser(new Request('http://127.0.0.1:5173/'),env).userId,'dashboard');
+  assert.throws(() => authenticatedUser(new Request('http://127.0.0.1:5173/'), env), /Sign in/);
   for(const [url,headers] of [['http://public.test/',{}],['http://localhost:5173/',{'sec-fetch-site':'cross-site'}],['http://localhost:5173/',{origin:'https://evil.test'}]])
     assert.throws(()=>authenticatedUser(new Request(url,{headers}),env));
   assert.throws(()=>authenticatedUser(new Request('http://localhost:5173/'),{...env,NODE_ENV:'production'}));
@@ -69,6 +82,24 @@ test('retention only deletes authenticated expired envelopes inside the supplied
     await fs.writeFile(current, sealAmazonData({ units: 2 }, current));
     assert.equal(await purgeExpiredAmazonData(root), 1); assert.equal((await fs.readdir(root)).length, 1);
   } finally { const relative = path.relative(path.resolve(os.tmpdir()), path.resolve(root)); assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative)); await fs.rm(root, { recursive: true, force: true }); if(old===undefined) delete process.env.AMAZON_DATA_KEY; else process.env.AMAZON_DATA_KEY=old; }
+});
+test('large encrypted snapshots compress and authenticate their encoding', () => {
+  const old = process.env.AMAZON_DATA_KEY;
+  process.env.AMAZON_DATA_KEY = 'ab'.repeat(32);
+  try {
+    const file = path.resolve('data-store/test.json');
+    const snapshot = { sku: 'sample-sku'.repeat(30_000) };
+    const sealed = sealAmazonData(snapshot, file);
+    const envelope = JSON.parse(sealed);
+    assert.equal(envelope.encoding, 'gzip');
+    assert(sealed.length < snapshot.sku.length);
+    assert.deepEqual(openAmazonData(sealed, file), snapshot);
+    delete envelope.encoding;
+    assert.throws(() => openAmazonData(JSON.stringify(envelope), file));
+  } finally {
+    if (old === undefined) delete process.env.AMAZON_DATA_KEY;
+    else process.env.AMAZON_DATA_KEY = old;
+  }
 });
 test('transport blocks credential exfiltration and untrusted report URLs', () => {
   assert.throws(() => amazonEndpoint('na', 'https://evil.test'));

@@ -22,7 +22,10 @@ export async function GET(request: Request) {
     const current = await state();
     const snapshots = await healthSnapshots(current.data);
     if (params.get('view') === 'trend') return Response.json({ snapshots: snapshots.filter((snapshot: { capturedAt: string }) => (!startDate || snapshot.capturedAt.slice(0, 10) >= startDate) && (!endDate || snapshot.capturedAt.slice(0, 10) <= endDate)).map((snapshot: { capturedAt: string; marketplaceId: string; performanceMetrics: { marketplaceId: string; metrics: { category: string; value: unknown }[] }[] }) => ({ capturedAt: snapshot.capturedAt, rating: snapshot.performanceMetrics.find(entry => entry.marketplaceId === snapshot.marketplaceId)?.metrics.find(metric => metric.category === 'accountHealthRating')?.value })) }, { headers: { 'Cache-Control': 'no-store' } });
-    return Response.json({ ...current, data: startDate || endDate ? selectHealthSnapshot(snapshots, startDate, endDate) : current.data, availableRange: { startDate: snapshots[0]?.capturedAt.slice(0, 10) || '', endDate: snapshots.at(-1)?.capturedAt.slice(0, 10) || '' } }, { headers: { 'Cache-Control': 'no-store' } });
+    const data = startDate || endDate ? selectHealthSnapshot(snapshots, startDate, endDate) : current.data;
+    const dataIndex = data ? snapshots.findIndex(snapshot => snapshot.reportId === data.reportId) : -1;
+    const previousData = dataIndex > 0 ? snapshots[dataIndex - 1] : null;
+    return Response.json({ ...current, data, previousData, availableRange: { startDate: snapshots[0]?.capturedAt.slice(0, 10) || '', endDate: snapshots.at(-1)?.capturedAt.slice(0, 10) || '' } }, { headers: { 'Cache-Control': 'no-store' } });
   }
   catch { return Response.json({ error: 'Account Health data unavailable.' }, { status: 500 }); }
 }
@@ -38,6 +41,9 @@ export async function POST(request: Request) {
       const child = spawn(process.execPath, [join(process.cwd(), 'scripts', 'pull-amazon-account-health.mjs')], { cwd: process.cwd(), env: process.env, detached: true, windowsHide: true, stdio: 'ignore' });
       child.once('error', reject); child.once('spawn', () => { child.unref(); resolve(); });
     });
+    const feedback = spawn(process.execPath, [join(process.cwd(), 'scripts', 'pull-amazon-account-health-feedback.mjs')], { cwd: process.cwd(), env: process.env, detached: true, windowsHide: true, stdio: 'ignore' });
+    feedback.once('error', () => { /* The Account Health report pull has already started. */ });
+    feedback.once('spawn', () => feedback.unref());
     return Response.json({ status: 'starting' }, { status: 202 });
   } catch { return Response.json({ error: 'Account Health pull could not start.' }, { status: 500 }); }
 }

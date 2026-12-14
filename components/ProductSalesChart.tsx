@@ -18,8 +18,8 @@ export default function ProductSalesChart({ points }: { points: ProductSalesPoin
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={rows} margin={{ top: 8, right: 14, left: 8, bottom: 0 }}>
             <CartesianGrid stroke="#e6edf5" vertical={false} />
-            <XAxis dataKey="month" tickFormatter={monthLabel} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: "#718096" }} interval="preserveStartEnd" />
-            <YAxis tickFormatter={value => formatMoney(Number(value))} axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: "#718096" }} width={78} />
+            <XAxis dataKey="month" tickFormatter={monthLabel} axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: "#718096" }} interval="preserveStartEnd" />
+            <YAxis tickFormatter={value => formatMoney(Number(value))} axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: "#718096" }} width={78} />
             <Tooltip labelFormatter={value => monthLabel(String(value))} formatter={value => [formatMoney(Number(value ?? 0)), "Sales"]} />
             <Bar dataKey="sales" name="Sales" fill="#0b9ab2" radius={[4, 4, 0, 0]} maxBarSize={36} />
           </BarChart>

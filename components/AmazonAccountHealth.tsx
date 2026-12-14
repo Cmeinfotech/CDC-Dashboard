@@ -1,5 +1,6 @@
 'use client';
 
+import { accountHealthOdrRange } from '../services/accountHealthDefectEstimate.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import KpiCard from './KpiCard';
@@ -35,8 +36,8 @@ type HealthReport = {
   accountStatuses: { marketplaceId: string; status: string }[];
   performanceMetrics: { marketplaceId: string; metrics: Metric[] }[];
 };
-type HealthState = { data: HealthReport | null; running: boolean; progress: { status: string; error?: string } | null };
-type ViewRow = { field?: string; metric: string; current: string; target: string; status: string; breakdown?: string[] };
+type HealthState = { data: HealthReport | null; previousData?: HealthReport | null; running: boolean; progress: { status: string; error?: string } | null };
+type ViewRow = { field?: string; metric: string; current: string; previousChange?: string; currentChange?: string; target: string; status: string; breakdown?: string[] };
 
 const POLICY_FIELDS = [
   ['Suspected intellectual property violations', 'suspectedIntellectualPropertyViolations'],
@@ -75,6 +76,7 @@ function countFrom(value: unknown): number | null {
 }
 function targetText(metric?: HealthValue) {
   if (typeof metric?.targetValue !== 'number') return 'Not returned by Amazon';
+  if (metric.targetCondition === 'EQUALS') return `Equals ${metric.targetValue}`;
   const sign = metric.targetCondition === 'GREATER_THAN' ? '>' : metric.targetCondition === 'LESS_THAN' ? '<' : metric.targetCondition === 'EQUALS' ? '=' : metric.targetCondition || '';
   return sign + ' ' + (typeof metric.rate === 'number' ? percent(metric.targetValue) : metric.targetValue);
 }
@@ -88,6 +90,10 @@ export default function AmazonAccountHealth() {
   const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [pulling, setPulling] = useState(false);
+  useEffect(() => {
+    const pageScroller = document.querySelector<HTMLElement>('.persistent-dashboard-shell > main > .page-wrap');
+    pageScroller?.scrollTo({ top: 0, behavior: 'instant' });
+  }, []);
   const load = useCallback(async () => {
     const version = ++requestVersion.current;
     try {
@@ -123,7 +129,10 @@ export default function AmazonAccountHealth() {
       const [{ accountHealthWorkbook }, XLSX] = await Promise.all([import('../services/accountHealthWorkbook.mjs'), import('xlsx')]);
       let aToZClaims = { available: false as boolean, events: [] as { dateFiled: string | null; orderId: string | null; amount: number | null; currency: string | null }[], reason: 'Amazon claim financial events were unavailable during export.' as string };
       try { const response = await fetch('/api/amazon/account-health/claims', { cache: 'no-store' }); if (response.ok) aToZClaims = await response.json(); } catch { /* Explicit availability is included in export. */ }
-      XLSX.writeFile(accountHealthWorkbook({ ...state.data, aToZClaims }), 'Amazon-Account-Health-' + state.data.marketplaceId + '-' + state.data.capturedAt.slice(0, 10) + '.xlsx');
+      const estimateParams = new URLSearchParams({ view: 'defect-estimate', ...accountHealthOdrRange(state.data) });
+      const estimatedDefects = await fetch('/api/amazon/account-health/orders?' + estimateParams, { cache: 'no-store' })
+        .then(response => response.ok ? response.json() : null).catch(() => null);
+      XLSX.writeFile(accountHealthWorkbook({ ...state.data, aToZClaims, estimatedDefects }), 'Amazon-Account-Health-' + state.data.marketplaceId + '-' + state.data.capturedAt.slice(0, 10) + '.xlsx');
     } catch (caught) { setError(caught instanceof Error ? caught.message : 'Excel export failed.'); }
     finally { setExporting(false); }
   }
@@ -131,12 +140,48 @@ export default function AmazonAccountHealth() {
     const report = state?.data;
     return report?.performanceMetrics.find(item => item.marketplaceId === report.marketplaceId)?.metrics || [];
   }, [state?.data]);
+  const previousMetrics = useMemo(() => {
+    const report = state?.previousData;
+    return report?.performanceMetrics.find(item => item.marketplaceId === report.marketplaceId)?.metrics || [];
+  }, [state?.previousData]);
   const rating = valueFor(metrics, 'accountHealthRating');
   const odr = valueFor(metrics, 'orderDefectRate');
   const totalPolicyViolations = valueFor(metrics, 'totalPolicyViolations');
   const policyRows = POLICY_FIELDS.map(([label, category]) => { const metric = valueFor(metrics, category); return { label, category, metric, count: countFrom(metric) }; });
-  const totalPolicyCount = countFrom(totalPolicyViolations) ?? policyRows.reduce((sum, row) => sum + (row.count ?? 0), 0);
-  const policyStatus = totalPolicyViolations?.status || (policyRows.some(row => row.metric?.status === 'BAD') ? 'BAD' : 'GOOD');
+  const totalPolicyCount = countFrom(totalPolicyViolations) ?? (policyRows.every(row => row.count != null) ? policyRows.reduce((sum, row) => sum + (row.count ?? 0), 0) : null);
+  const policyStatus = totalPolicyViolations?.status || (policyRows.some(row => row.metric?.status === 'BAD') ? 'BAD' : policyRows.every(row => row.metric?.status === 'GOOD') ? 'GOOD' : 'Not returned');
+
+  function previousFor(field?: string): string {
+    if (!field) return 'Unavailable';
+    const [category, ...path] = field.split('.');
+    const property = path.join('.');
+    const previous = valueFor(previousMetrics, category);
+    if (!previous) return 'Unavailable';
+    if (category === 'orderDefectRate') {
+      const metric = property.split('.')[0];
+      if (!['orderWithDefects', 'claims', 'chargebacks', 'negativeFeedback'].includes(metric)) return 'Unavailable';
+      const channels = [previous.afn?.[metric], previous.mfn?.[metric]] as ({ count?: number } | undefined)[];
+      if (!channels.every(channel => typeof channel?.count === 'number')) return 'Unavailable';
+      return String(channels.reduce((sum, channel) => sum + (channel?.count || 0), 0));
+    }
+    const raw = property.split('.').reduce<unknown>((value, key) => value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined, previous);
+    if (typeof raw === 'number') return property.endsWith('rate') ? percent(raw) : String(raw);
+    return 'Unavailable';
+  }
+
+  function changeFor(field: string | undefined, current: string): string {
+    const previous = previousFor(field);
+    if (previous === 'Unavailable' || current === 'Not returned' || current === 'Not returned by Amazon') return 'Unavailable';
+    const currentNumber = Number(current.replace('%', ''));
+    const previousNumber = Number(previous.replace('%', ''));
+    if (!Number.isFinite(currentNumber) || !Number.isFinite(previousNumber)) return current === previous ? 'No change' : 'Changed';
+    const diff = currentNumber - previousNumber;
+    return diff === 0 ? 'No change' : `${diff > 0 ? '+' : ''}${diff.toFixed(2)}${current.endsWith('%') ? ' pp' : ''}`;
+  }
+
+  function withChanges(rows: ViewRow[]): ViewRow[] {
+    return rows.map(row => ({ ...row, previousChange: previousFor(row.field), currentChange: changeFor(row.field, row.current) }));
+  }
 
   const performanceRows: ViewRow[] = metrics.flatMap(metric => {
     if (['lateShipmentRateList', 'orderDefectRate', 'onTimeDeliveryRate', 'unitOnTimeDeliveryRate', 'businessHourDeliveryRate', 'policyViolationWarnings'].includes(metric.category)) return [];
@@ -144,7 +189,7 @@ export default function AmazonAccountHealth() {
     const values = Array.isArray(metric.value) ? metric.value : [metric.value];
     if (metric.category === 'accountHealthRating') return values.map(value => ({
       field: 'accountHealthRating.ahrScore', metric: `${label} score`, current: value.ahrScore == null ? 'Not returned' : String(value.ahrScore),
-      target: 'Not returned', status: value.ahrStatus || 'Not returned',
+      target: '0–1000 scale', status: value.ahrStatus || 'Not returned',
     }));
     if (POLICY_FIELDS.some(([, category]) => category === metric.category)) return [];
     return values.map((value, index) => ({
@@ -168,7 +213,7 @@ export default function AmazonAccountHealth() {
   });
 
   const componentRows: ViewRow[] = [
-    { metric: 'Order defect rate', key: 'orderWithDefects' },
+    { metric: 'Orders with defects', key: 'orderWithDefects' },
     { metric: 'A-to-z claims', key: 'claims' },
     { metric: 'Chargebacks', key: 'chargebacks' },
     { metric: 'Negative feedback', key: 'negativeFeedback' },
@@ -177,11 +222,10 @@ export default function AmazonAccountHealth() {
     const counts = values.map(value => value?.count);
     const current = counts.every((count): count is number => typeof count === 'number')
       ? String(counts.reduce((sum, count) => sum + count, 0)) : 'Not returned by Amazon';
-    const targets = [targetText(odr?.afn), targetText(odr?.mfn)];
     return {
-      field: `orderDefectRate.${key === 'orderWithDefects' ? 'rate' : `${key}.count`}`,
-      metric: `${metric} — FBA + FBM`, current,
-      breakdown: (['mfn', 'afn'] as const).map(channel => {
+      field: `orderDefectRate.${key}.count`,
+      metric, current,
+      breakdown: (['afn', 'mfn'] as const).map(channel => {
         const channelValue = odr?.[channel];
         const count = (channelValue?.[key] as { count?: number } | undefined)?.count;
         const orders = channelValue?.orderCount;
@@ -189,15 +233,10 @@ export default function AmazonAccountHealth() {
           ? percent(count / orders) : 'Percentage unavailable';
         return `${channel === 'mfn' ? 'FBM' : 'FBA'}: ${countText(count)} (${rate})`;
       }),
-      target: key === 'orderWithDefects' ? [...new Set(targets)].join(' / ') : 'Not returned by Amazon',
+      target: '—',
       status: [...new Set(values.map(value => value?.status || 'Not returned by Amazon'))].join(' / '),
     };
   });
-
-  function showTable(id: string) {
-    const field = id === 'account-health-metrics' ? 'accountHealthRating.ahrScore' : id === 'account-health-odr' ? 'orderDefectRate.rate' : 'totalPolicyViolations.defectsCount';
-    window.location.href = `/amazon/account-health/details?field=${encodeURIComponent(field)}`;
-  }
 
   return <section aria-label="Amazon Account Health" className="account-health-panel account-health-dashboard">
     <div className="account-health-head">
@@ -205,29 +244,30 @@ export default function AmazonAccountHealth() {
       <div className="account-health-actions"><button className="account-health-export dashboard-export-button" disabled={pulling || state?.running} onClick={() => void pullLatest()}><RefreshCw size={14} aria-hidden="true" />{pulling || state?.running ? 'Pulling from Amazon…' : 'Pull latest from Amazon'}</button><button className="account-health-export dashboard-export-button" disabled={!state?.data || exporting} onClick={() => void exportExcel()}><Download size={14} aria-hidden="true" />{exporting ? 'Exporting…' : 'Export Excel (.xlsx)'}</button></div>
     </div>
     {error && <p role="alert" className="account-health-error">{error}</p>}
-    {state?.running && <p role="status" className="account-health-run-status">Amazon is generating the report. Saved data remains visible until the pull completes.</p>}
+    {state?.running && <p role="status" className="account-health-run-status">Amazon is generating the report.</p>}
     {state?.progress?.error && <p role="alert" className="account-health-error">{state.progress.error}</p>}
     {!state ? <p>Loading Account Health…</p> : !state.data ? <p>{startDate || endDate ? 'No saved Amazon Account Health snapshot is available in this date range. Choose another range.' : 'No saved Amazon Account Health report is available yet.'}</p> : <>
       <div className="account-health-kpis account-health-preview-kpis">
-        <KpiCard title="Account Health Rating" count={rating?.ahrScore == null ? '—' : String(rating.ahrScore)} subtitle={<AccountHealthStatus compact status={rating?.ahrStatus || 'Not returned'} />} className="account-health-kpi rating" onClick={() => showTable('account-health-metrics')} />
-        <KpiCard title="ODR — FBA" count={measuredRate(odr?.afn)} subtitle={<AccountHealthStatus compact status={odr?.afn?.status || 'Not returned'} />} className="account-health-kpi odr" onClick={() => showTable('account-health-odr')} />
-        <KpiCard title="ODR — FBM" count={measuredRate(odr?.mfn)} subtitle={<AccountHealthStatus compact status={odr?.mfn?.status || 'Not returned'} />} className="account-health-kpi odr" onClick={() => showTable('account-health-odr')} />
-        <KpiCard title="Policy compliance" count={String(totalPolicyCount)} subtitle={<AccountHealthStatus compact status={policyStatus} />} className="account-health-kpi policy" onClick={() => showTable('account-health-policy')} />
+        <KpiCard href="/amazon/account-health/details?field=accountHealthRating.ahrScore" title="Account Health Rating" count={rating?.ahrScore == null ? '—' : String(rating.ahrScore)} subtitle={<AccountHealthStatus compact status={rating?.ahrStatus || 'Not returned'} />} className="account-health-kpi rating" />
+        <KpiCard href="/amazon/account-health/details?field=orderDefectRate.afn.rate" title="ODR — FBA" count={measuredRate(odr?.afn)} subtitle={<AccountHealthStatus compact status={odr?.afn?.status || 'Not returned'} />} className="account-health-kpi odr" />
+        <KpiCard href="/amazon/account-health/details?field=orderDefectRate.mfn.rate" title="ODR — FBM" count={measuredRate(odr?.mfn)} subtitle={<AccountHealthStatus compact status={odr?.mfn?.status || 'Not returned'} />} className="account-health-kpi odr" />
+        <KpiCard href="/amazon/account-health/details?field=totalPolicyViolations" title="Policy compliance" count={totalPolicyCount == null ? "Not returned" : String(totalPolicyCount)} subtitle={<AccountHealthStatus compact status={policyStatus} />} className="account-health-kpi policy" />
       </div>
 
       <div className="account-health-table-pair health-modern-pair">
         <HealthSection id="account-health-metrics" title="Performance metrics">
-          <HealthMetricTable rows={[...performanceRows, ...deliveryRows]} valueLabel="Performance" />
+          <HealthMetricTable rows={withChanges([...performanceRows, ...deliveryRows])} variant="sheet" />
         </HealthSection>
         <HealthSection id="account-health-odr" title="Order defects (ODR)">
-          <HealthMetricTable rows={componentRows} valueLabel="Count / Percentage" channelNote />
+          <HealthMetricTable rows={withChanges(componentRows)} variant="odr" />
         </HealthSection>
       </div>
       <HealthSection id="account-health-policy" title="Policy compliance">
-        <div className="health-policy-toolbar"><span>{policyRows.length} policy types</span><span className="health-policy-alert">{policyRows.filter(row => row.metric?.status === 'BAD').length} needing attention</span></div>
-        <HealthMetricTable valueLabel="Reported count" rows={[
+        {policyRows.some(row => row.metric?.status === 'BAD') && <div className="health-policy-toolbar"><span className="health-policy-alert">{policyRows.filter(row => row.metric?.status === 'BAD').length} needing attention</span></div>}
+        <HealthMetricTable variant="policy" rows={withChanges([
           ...[...policyRows].sort((a, b) => Number(b.metric?.status === 'BAD') - Number(a.metric?.status === 'BAD')).map(row => ({ field: row.category + '.defectsCount', metric: row.label, current: row.count == null ? 'Not returned' : String(row.count), target: targetText(row.metric), status: row.metric?.status || 'Not returned' })),
-        ]} />
+          { field: 'policyViolationWarnings.warningsCount', metric: 'Policy violation warnings', current: countText(countFrom(valueFor(metrics, 'policyViolationWarnings'))), target: '—', status: 'Not returned by Amazon' },
+        ])} />
       </HealthSection>
     </>}
   </section>;
@@ -241,10 +281,23 @@ function MetricValue({ value }: { value: string }) {
   return /not returned/i.test(value) ? <span className="account-health-unavailable" title="Amazon has not returned this value.">Unavailable</span> : <>{value}</>;
 }
 
-function HealthMetricTable({ rows, valueLabel, channelNote = false }: { rows: ViewRow[]; valueLabel: string; channelNote?: boolean }) {
-  return <div className="health-modern-table-wrap"><table className="health-modern-table"><thead><tr><th scope="col">Metric</th><th scope="col">{valueLabel}</th><th scope="col">Status</th></tr></thead><tbody>{rows.map(row => <tr key={row.field || row.metric} data-health-status={row.status}>
-    <td>{row.field ? <a href={`/amazon/account-health/details?field=${encodeURIComponent(row.field)}`} className="health-modern-metric">{row.metric.replace(' — FBA + FBM', '')}</a> : <span className="health-modern-metric">{row.metric}</span>}{channelNote && <small className="health-modern-channel">FBA + FBM</small>}</td>
-    <td><strong className="health-modern-value"><MetricValue value={row.current} /></strong>{row.breakdown?.map(detail => <small key={detail} className="health-modern-target">{detail}</small>)}<small className="health-modern-target">Target <MetricValue value={row.target} /></small></td>
+function HealthMetricTable({ rows, variant }: { rows: ViewRow[]; variant: 'sheet' | 'odr' | 'policy' }) {
+  const targetFirst = variant !== 'sheet';
+  return <div className="health-modern-table-wrap"><table className={`health-modern-table health-modern-table--${variant}`}><thead><tr>
+    <th scope="col">Metric</th>
+    {targetFirst && <th scope="col">Target</th>}
+    <th scope="col">Current</th>
+    {!targetFirst && <th scope="col">Target</th>}
+    <th scope="col" title="Value from the previous snapshot">Previous</th>
+    <th scope="col" title="Difference from the previous snapshot">Change</th>
+    <th scope="col">Status</th>
+  </tr></thead><tbody>{rows.map(row => <tr key={row.field || row.metric} data-health-status={row.status}>
+    <td>{row.field ? <a href={`/amazon/account-health/details?field=${encodeURIComponent(row.field)}`} className="health-modern-metric">{row.metric}</a> : <span className="health-modern-metric">{row.metric}</span>}</td>
+    {targetFirst && <td><MetricValue value={row.target} /></td>}
+    <td><strong className="health-modern-value"><MetricValue value={row.current} /></strong>{row.breakdown && <div className="health-modern-breakdown">{row.breakdown.map(detail => <small key={detail} className="health-modern-target">{detail}</small>)}</div>}</td>
+    {!targetFirst && <td><MetricValue value={row.target} /></td>}
+    <td><MetricValue value={row.previousChange || 'Unavailable'} /></td>
+    <td><MetricValue value={row.currentChange || 'Unavailable'} /></td>
     <td><AccountHealthStatus compact status={row.status} /></td>
   </tr>)}</tbody></table></div>;
 }

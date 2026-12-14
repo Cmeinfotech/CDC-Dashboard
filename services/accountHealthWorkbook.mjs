@@ -103,7 +103,6 @@ export function accountHealthWorkbook(data) {
   const policyTotal = findValue(metrics, 'totalPolicyViolations')?.defectsCount ?? 'Not returned by Amazon';
   const claims = data.aToZClaims ?? { available: false, events: [], reason: 'Amazon Financial Events were not available during export.' };
   const claimEvents = Array.isArray(claims.events) ? claims.events : [];
-
   const dashboard = [
     ['ACCOUNT HEALTH DASHBOARD'], ['Amazon Seller Account • Executive summary and metric-level monitoring'], [],
     ['Marketplace account', data.marketplaceId, 'Snapshot date', snapshotDate, 'Marketplace', marketplaceName, 'Account status', accountStatus ?? 'Not returned'], [],
@@ -188,6 +187,15 @@ export function accountHealthWorkbook(data) {
   const lists = [['Accounts', '', 'Snapshot dates', '', 'Available dates by account'], ['CDC', '', snapshotDate, '', `CDC: ${snapshot} (Amazon SP-API)`]];
   const listSheet = append(workbook, 'Lists', lists, [22, 4, 22, 4, 48]);
   setFormat(listSheet, ['C2'], 'dd-mmm-yyyy');
+
+  const estimated = data.estimatedDefects;
+  if (estimated) append(workbook, 'Estimated Defective Orders', [
+    ['Estimated order-level evidence. Item rows show products on an order, with no verified attribution.'],
+    ['Missing or incomplete sources', estimated.missingSources.join(', ') || 'None flagged by the source pulls'],
+    ['Distinct matched orders', estimated.distinctOrders, 'Unmatched evidence order IDs', estimated.unmatchedOrders],
+    ['Order ID', 'Purchase date', 'Evidence', 'ASIN', 'SKU', 'Product', 'Channel'],
+    ...estimated.rows.map(row => [row.orderId, row.date, row.sources, row.asin, row.sku, row.product, row.channel]),
+  ], [38, 19, 55, 18, 23, 55, 20]);
 
   workbook.Props = { Title: 'Amazon Account Health Report', Subject: 'Amazon SP-API Account Health and A-to-z claim details', Author: 'CDC Sales Intelligence' };
   return workbook;

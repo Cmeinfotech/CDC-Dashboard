@@ -34,8 +34,12 @@ test('long nested values are preserved without Excel cell truncation', () => {
   assert.equal(row.amounts, '1\n2');
 });
 test('Account Health rates keep percentage formats and component counts in the complete workbook', () => {
-  const data = { capturedAt: '2026-10-14', accountStatuses: [{ marketplaceId: 'US', status: 'NORMAL' }], performanceMetrics: [{ marketplaceId: 'US', metrics: [{ category: 'accountHealthRating', value: { ahrScore: 864, ahrStatus: 'GREAT' } }, { category: 'validTrackingRate', value: { rate: 0.98, targetValue: 0.95, shipmentCount: 100 } }] }] };
+  const data = { marketplaceId: 'US', capturedAt: '2026-10-14', accountStatuses: [{ marketplaceId: 'US', status: 'NORMAL' }], performanceMetrics: [{ marketplaceId: 'US', metrics: [{ category: 'accountHealthRating', value: { ahrScore: 864, ahrStatus: 'GREAT' } }, { category: 'validTrackingRate', value: { rate: 0.98, targetValue: 0.95, shipmentCount: 100 } }] }] };
   const roundtrip = XLSX.read(writeAmazonAllWorkbook(accountHealthWorkbook(data)), { type: 'array', cellNF: true });
-  assert.equal(roundtrip.Sheets.Metrics.D2.v, 0.98); assert.equal(roundtrip.Sheets.Metrics.D2.z, '0.00%');
-  assert.equal(XLSX.utils.sheet_to_json(roundtrip.Sheets['Returned Details']).find(row => row.Field === 'shipmentCount').Value, 100);
+  const sheet = roundtrip.Sheets.Data;
+  const row = XLSX.utils.sheet_to_json(sheet, { header: 1 }).findIndex(values => values[2] === 'AH-18') + 1;
+  assert.ok(row > 1);
+  assert.equal(sheet['F' + row].v, 0.98);
+  assert.equal(sheet['F' + row].z, '0.00%');
+  assert.equal(sheet['H' + row].v, 100);
 });

@@ -1,11 +1,12 @@
 import { summarizeSalesProfitRows } from './liveSalesProfit.mjs';
 import { financePeriodSummary } from './salesProfitFinanceSummary.mjs';
+import { DEFAULT_HANDLING_RATE } from './salesProfitHandling.mjs';
 export function sixMonthSalesProfitRange(end = new Date().toISOString().slice(0,10)) {
   const d=new Date(end), y=d.getUTCFullYear(), m=d.getUTCMonth()-6;
   const last=new Date(Date.UTC(y,m+1,0)).getUTCDate();
   return {start:new Date(Date.UTC(y,m,Math.min(d.getUTCDate(),last))).toISOString().slice(0,10),end};
 }
-export function salesProfitMonthlyHistory(report,finance,ledger,end) {
+export function salesProfitMonthlyHistory(report,finance,ledger,end,handlingPerUnit = DEFAULT_HANDLING_RATE) {
   const money=value=>value==null?null:Math.round(value*100)/100;
   const range=sixMonthSalesProfitRange(end), groups=new Map();
   for(let d=new Date(range.start.slice(0,7)+'-01');d<=new Date(range.end);d.setUTCMonth(d.getUTCMonth()+1))groups.set(d.toISOString().slice(0,7),[]);
@@ -22,6 +23,6 @@ export function salesProfitMonthlyHistory(report,finance,ledger,end) {
     const start=range.start>first?range.start:first,end=range.end<last?range.end:last;
     const covered=report&&String(report.coverageStart||report.start||'').slice(0,10)<=start&&String(report.coverageEnd||report.end||'').slice(0,10)>=end;
     const sales=summarizeSalesProfitRows(rows), financial=financePeriodSummary(finance,start,end,report?.marketplaceId||finance?.marketplaceId);
-    return {month,label:new Date(first).toLocaleDateString('en-US',{month:'short',year:'numeric',timeZone:'UTC'}),start,end,partial:start!==first||end!==last,orders:covered?sales.total:null,units:covered?sales.units:null,netSales:covered?money(sales.revenue):null,provisionalProfit:covered&&sales.revenue!=null&&sales.units!=null?money(sales.revenue-sales.units*2):null,fees:money(financial.fees==null?null:-financial.fees),refunds:money(financial.refunds==null?null:-financial.refunds),warehouseUnits:warehouse.get(month)??null};
+    return {month,label:new Date(first).toLocaleDateString('en-US',{month:'short',year:'numeric',timeZone:'UTC'}),start,end,partial:start!==first||end!==last,orders:covered?sales.total:null,units:covered?sales.units:null,netSales:covered?money(sales.revenue):null,provisionalProfit:covered&&sales.revenue!=null&&sales.units!=null?money(sales.revenue-money(sales.units*handlingPerUnit)):null,fees:money(financial.fees==null?null:-financial.fees),refunds:money(financial.refunds==null?null:-financial.refunds),warehouseUnits:warehouse.get(month)??null};
   })};
 }

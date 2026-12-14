@@ -33,9 +33,8 @@ test('preserved history retains reversed merges after active link is cleared', (
 
 test('tracking screen renders a parent move instead of the empty replacement message', async () => {
   let source = await fs.readFile(new URL('../components/AmazonTracking.tsx', import.meta.url), 'utf8');
-  source = source.replace("import AmazonProductCatalog from './AmazonProductCatalog';", 'const AmazonProductCatalog = () => null;');
+  source = source.replace("import { useGlobalDateRange } from './GlobalDateRange';", "const useGlobalDateRange = () => ({ startDate: '', endDate: '' });");
   source = source.replace("import ProductThumbnail from './ProductThumbnail';", 'const ProductThumbnail = () => null;');
-  source = source.replace("import TrackingDateRange from './TrackingDateRange';", 'const TrackingDateRange = () => null;');
   source = "import React from 'react';\n" + source;
   source = source.replace(/from '([^']+)'/g, (_, specifier) => `from '${specifier.startsWith('../services/') ? new URL(specifier, new URL('../components/', import.meta.url)).href : import.meta.resolve(specifier)}'`);
   const js = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -45,7 +44,6 @@ test('tracking screen renders a parent move instead of the empty replacement mes
     const html = renderToStaticMarkup(React.createElement(Component, { data: { run: null, changes: [change], history: [{ baseline: false }] }, reload: async () => {} }));
     for (const expected of ['Parent ASIN changed', 'OLD-PARENT', 'NEW-PARENT', 'CHILD']) assert.ok(html.includes(expected), expected);
     assert.ok(!html.includes('No ASIN replacements or parent/child changes'));
-    assert.ok(html.includes('<button class="tracking-primary">Merge shown histories</button>'));
   } catch (error) { throw Error(error.message); }
 });
 

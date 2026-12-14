@@ -39,9 +39,14 @@ test('window boundaries, marketplace and currency are respected', () => {
   assert.equal(result.byAsin.PARENT0001.lastSaleDate, '2026-10-30');
 });
 
-test('zero sales and low orders are based on complete 30-day coverage', () => {
-  assert(details(recentProductPerformance(report([]), sources, '2026-10-30')).attentionReasons.includes('No sales in 30 days'));
-  assert(details(recentProductPerformance(report([order()]), sources, '2026-10-30')).attentionReasons.includes('Low orders (1 in 30 days)'));
+test('zero sales and order counts are available only with complete 30-day coverage', () => {
+  const noOrders = details(recentProductPerformance(report([]), sources, '2026-10-30'));
+  assert.equal(noOrders.recent30DayCoverage, true);
+  assert.equal(noOrders.recent30DayOrders, 0);
+  assert.deepEqual(noOrders.recent30DaySales, {});
+  const oneOrder = details(recentProductPerformance(report([order()]), sources, '2026-10-30'));
+  assert.equal(oneOrder.recent30DayOrders, 1);
+  assert.deepEqual(oneOrder.recent30DaySales, { USD: 10 });
   const partial = recentProductPerformance({ ...report([]), coverageStart: '2026-10-15' }, sources, '2026-10-30');
   assert.equal(details(partial).recent30DayOrders, null);
   assert.deepEqual(details(partial).attentionReasons, []);

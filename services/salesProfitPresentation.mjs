@@ -1,7 +1,7 @@
 export function formatSalesProfitValue(metric, value) {
   if(typeof value!=='number'||!Number.isFinite(value))return String(value);
   if(/margin|%/i.test(metric.label))return (value*100).toFixed(2)+'%';
-  if(/Units per Order/i.test(metric.label))return value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  if(/Units per Order/i.test(metric.label))return value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4});
   if(/USD|Sales|Profit|Cost|Expenses|Shipping|Promotions|Taxes|Value|Revenue per|Handling|Fees|Refunds \(Posted/i.test(metric.label))return value.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2});
   return value.toLocaleString('en-US',{maximumFractionDigits:0});
 }

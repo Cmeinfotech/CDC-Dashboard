@@ -7,6 +7,7 @@ test('counts, money, ratios and rates use consistent formats',()=>{
  assert.equal(formatSalesProfitValue({label:'Total Orders'},12345),'12,345');
  assert.equal(formatSalesProfitValue({label:'Net Sales'},12345),'$12,345.00');
  assert.equal(formatSalesProfitValue({label:'Units per Order'},1.1),'1.10');
+ assert.equal(formatSalesProfitValue({label:'Units per Order'},4977/4236),'1.1749');
  assert.equal(formatSalesProfitValue({label:'Profit Margin'},0.1234),'12.34%');
 });
 test('cancellations rising are red; falling are green',()=>{

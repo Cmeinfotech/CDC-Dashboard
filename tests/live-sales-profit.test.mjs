@@ -5,6 +5,38 @@ const row = (id, overrides = {}) => ({ 'amazon-order-id': id, 'purchase-date': '
 const report = rows => ({ coverageStart: '2026-09-01', coverageEnd: '2026-11-18', rows });
 const params = () => new URLSearchParams({ startDate: '2026-11-01', endDate: '2026-11-10' });
 const metric = (data, label) => data.metrics.find(item => item.label === label).current;
+test('estimated period profit applies COGS and counts net refund fee adjustments once', () => {
+  const orders = { ...report([row('1')]), marketplaceId: 'US' };
+  const event = (type, fee, totalAmount) => ({
+    transactionType: type, transactionStatus: 'RELEASED', postedDate: '2026-11-02',
+    sellingPartnerMetadata: { marketplaceId: 'US' }, totalAmount,
+    breakdowns: [{ breakdownType: 'Fee', breakdownAmount: { currencyCode: 'USD', currencyAmount: fee } }],
+  });
+  const finance = { start: '2026-09-01', end: '2026-11-18', transactions: [
+    event('Shipment', -3), event('Refund', 1, { currencyCode: 'USD', currencyAmount: -4 }),
+  ] };
+  const query = params();
+  query.set('estimatedCogsPercent', '20');
+  const data = liveSalesProfit(orders, finance, null, query);
+  assert.equal(metric(data, 'Period Profit Before Product Cost'), 12);
+  assert.equal(metric(data, 'Estimated Period Profit'), 7.8);
+  assert.equal(metric(data, 'Total Profit'), 'Unavailable');
+  assert.equal(metric(liveSalesProfit(orders, null, null, query), 'Estimated Period Profit'), 'Unavailable');
+});
+test('refund-adjusted metrics show one value only when item matching is exact', () => {
+  const finance = { start: '2026-09-01', end: '2026-11-18', transactions: [], rawEvents: [
+    { type: 'RefundEventList', event: { AmazonOrderId: '1', ShipmentItemAdjustmentList: [{ SellerSKU: 'S' }] } },
+  ] };
+  const exact = liveSalesProfit(report([row('1'), row('2')]), finance, null, params());
+  assert.equal(metric(exact, 'Actual Orders'), 1);
+  assert.equal(metric(exact, 'Refund / Return Orders'), 1);
+  assert.equal(metric(exact, 'Units per Order'), 2);
+
+  const ambiguous = liveSalesProfit(report([row('1'), row('1'), row('2')]), finance, null, params());
+  for (const label of ['Actual Orders', 'Refund / Return Orders', 'Units per Order']) {
+    assert.equal(metric(ambiguous, label), 'Unavailable');
+  }
+});
 test('metric logic counts order records and preserves USD sales scope', () => {
   const data = liveSalesProfit(report([row('1'), row('1'), row('2', { 'order-status': 'Cancelled' }), row('3', { currency: 'CAD' })]), null, null, params());
   assert.equal(metric(data, 'Total Orders'), 4); assert.equal(metric(data, 'Actual Orders'), 'Unavailable'); assert.equal(metric(data, 'Cancelled Orders'), 1);
@@ -15,9 +47,14 @@ test('missing monetary fields are unavailable instead of zero', () => {
   const data = liveSalesProfit(report([row('1', { 'item-price': '' })]), null, null, params());
   assert.equal(metric(data, 'Revenue After Promotions (USD)'), 'Unavailable');
 });
-test('incomplete coverage never displays a misleading zero or full-period result', () => {
-  const data = liveSalesProfit({ ...report([row('1')]), coverageStart: '2026-11-05' }, null, null, params());
-  assert.equal(metric(data, 'Total Orders'), 'Unavailable'); assert.match(data.notes[0], /incomplete/);
+test('incomplete coverage shows saved totals without comparing unequal periods', () => {
+  const data = liveSalesProfit({ ...report([row('1')]), coverageEnd: '2026-11-05' }, null, null, params());
+  assert.equal(metric(data, 'Total Orders'), 1);
+  assert.equal(data.metrics.find(item => item.label === 'Total Orders').previous, 'Unavailable');
+  assert.equal(data.coverage.currentPartial, true);
+  assert.match(data.notes[0], /Partial totals/);
+  const empty = liveSalesProfit({ ...report([]), coverageEnd: '2026-11-05' }, null, null, params());
+  assert.equal(metric(empty, 'Total Orders'), 'Unavailable');
 });
 test('financial breakdown uses leaf amounts, preserving currency and avoiding parent double counts', () => {
   const event = { transactionId: 't1', postedDate: '2026-11-01', transactionType: 'Refund', totalAmount: { currencyCode: 'USD', currencyAmount: -10 }, breakdowns: [{ breakdownType: 'Fees', breakdownAmount: { currencyAmount: -3, currencyCode: 'USD' }, breakdowns: [{ breakdownType: 'Commission', breakdownAmount: { currencyAmount: -3, currencyCode: 'USD' } }] }] };
@@ -83,4 +120,59 @@ test('reading one detail sheet never builds unrelated finance detail arrays', as
  assert.equal(salesProfitView(d,new URLSearchParams({sheet:'Total Orders'})).total,1);
  assert.equal(accessed,false);
  salesProfitView(d,new URLSearchParams());assert.equal(accessed,false);
+});
+
+test('single-product scope excludes mixed orders before matching the requested ASIN', () => {
+  const query = params();
+  query.set('product', 'a');
+  query.set('singleProduct', '1');
+  query.set('handlingPerUnit', '3');
+  query.set('previousHandlingPerUnit', '1');
+  const rows = [
+    row('mixed'), row('mixed', { asin: 'B', sku: 'OTHER' }),
+    row('single', { quantity: '2' }), row('single'),
+    row('prior', { 'purchase-date': '2026-10-28', quantity: '2' }),
+  ];
+  const input = report(rows);
+  const summary = liveSalesProfit(input, null, null, query);
+  assert.equal(metric(summary, 'Total Orders'), 2);
+  assert.equal(metric(summary, 'Handling Charges'), 9);
+  assert.equal(summary.metrics.find(x => x.label === 'Handling Charges').previous, 2);
+  const details = liveSalesProfit(input, null, null, query, undefined, { ordersOnly: true });
+  assert.equal(details.tables['Total Orders'].rows.length, 2);
+  assert.ok(details.tables['Total Orders'].rows.every(record => record[0] === 'single'));
+});
+
+test('active listing fulfillment reconciles the Amazon catalog channel codes', () => {
+  const products = ['AMAZON_NA', 'DEFAULT', '', 'MFN'].map(fulfillment => ({
+    listing: { fulfillment, status: 'Active' },
+  }));
+  const data = liveSalesProfit(report([]), null, { products }, params());
+  assert.equal(metric(data, 'Active Listings'), 4);
+  assert.equal(metric(data, 'Active FBA Listings'), 1);
+  assert.equal(metric(data, 'Active FBM Listings'), 2);
+  assert.equal(metric(data, 'Active Listings with Unknown Fulfillment'), 1);
+});
+
+test('Total Orders applies selected product ASINs within the purchase period', () => {
+  const input = report([row('1', { asin: 'CHILD' }), row('2', { asin: 'OTHER' })]);
+  const options = { ordersOnly: true, orderProductAsins: new Set(['PARENT', 'CHILD']) };
+  const details = liveSalesProfit(input, null, null, params(), undefined, options);
+  assert.deepEqual(details.tables['Total Orders'].rows.map(record => record[0]), ['1']);
+});
+
+test('product selection scopes sales, profit, listings, and attributable financial detail', () => {
+  const input = report([row('selected', { asin: 'CHILD' }), row('mixed', { asin: 'CHILD' }), row('mixed', { asin: 'OTHER' }), row('other', { asin: 'OTHER' })]);
+  const inventory = { products: [{ asin: 'CHILD' }, { asin: 'OTHER' }] };
+  const date = input.rows[0]['purchase-date'];
+  const finance = { marketplaceId: 'US', transactions: ['selected', 'mixed', 'other'].map(orderId => ({
+    transactionId: orderId, postedDate: date, transactionType: 'Refund', sellingPartnerMetadata: { marketplaceId: 'US' },
+    relatedIdentifiers: [{ relatedIdentifierName: 'ORDER_ID', relatedIdentifierValue: orderId }],
+  })) };
+  const data = liveSalesProfit(input, finance, inventory, params(), undefined, { orderProductAsins: new Set(['PARENT', 'CHILD']) });
+  assert.equal(metric(data, 'Total Orders'), 2);
+  assert.equal(data.tables['Daily Sales'].rows.length, 1);
+  assert.equal(data.tables['Daily Profit Trend'].rows.length, 1);
+  assert.deepEqual(data.tables.Listing_Snapshots.rows.map(record => record[2]), ['CHILD']);
+  assert.deepEqual(data.tables['Refund Transactions'].rows.map(record => record[0]), ['selected']);
 });

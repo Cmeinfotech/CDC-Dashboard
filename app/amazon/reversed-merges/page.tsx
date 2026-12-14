@@ -42,12 +42,12 @@ export default function ReversedMergesPage() {
   const selectedAsins = new Set([...selectedProductParents, ...selectedProducts.flatMap(product => [product.asin, ...product.parentAsins])]);
   const records = (data?.changes || []).filter(c => {
     const matchesSelection = !selectedProductParents.length || selectedProducts.some(product =>
-      product.sku === c.sku || product.asin === c.asin || product.parentAsins.includes(c.asin) ||
+      product.asin === c.asin || product.parentAsins.includes(c.asin) ||
       c.audit?.some(event => [...event.previousParentAsins, ...event.currentParentAsins].some(asin => selectedAsins.has(asin))),
     );
     return matchesSelection && (c.status === 'Reversed' || latestReversal(c)) && (!globalRangeActive || c.audit?.some(event => event.action === 'Reversed' && inGlobalRange(event.at)));
   });
-  const rows = records.filter(c=>(filter === 'all' || (filter === 'reversed' ? c.status === 'Reversed' : c.status !== 'Reversed')) && JSON.stringify(c).toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>(latestReversal(b)?.at || '').localeCompare(latestReversal(a)?.at || ''));
+  const rows = records.filter(c=>(filter === 'all' || (filter === 'reversed' ? c.status === 'Reversed' : c.status !== 'Reversed')) && [c.asin, ...(c.audit || []).flatMap(event => [...event.previousParentAsins, ...event.currentParentAsins])].join(' ').toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>(latestReversal(b)?.at || '').localeCompare(latestReversal(a)?.at || ''));
   const pages = Math.max(1,Math.ceil(rows.length/10));
   const currentPage = Math.min(page,pages);
   return <main className="asin-history-page">
@@ -56,7 +56,7 @@ export default function ReversedMergesPage() {
     <div className="asin-history-heading"><div><span className="asin-history-eyebrow">PRODUCT / ASIN TRACKING</span><h1>Reversed merge history</h1><p>All records with a reversal, including those merged again later.</p></div><Undo2 size={32}/></div>
     {error ? <section className="asin-history-card" role="alert"><p>{error}</p><button onClick={()=>setRetry(x=>x+1)}>Try again</button></section> : !data ? <section className="asin-history-card" role="status">Loading reversed merges…</section> : <>
       <div className="asin-history-stats"><section className="asin-history-card"><small>Records with reversal history</small><strong>{records.length}</strong></section><section className="asin-history-card"><small>Currently reversed</small><strong>{records.filter(c=>c.status === 'Reversed').length}</strong></section><section className="asin-history-card"><small>Recorded reversal actions</small><strong>{records.reduce((n,c)=>n+(c.audit?.filter(e=>e.action === 'Reversed').length || 0),0)}</strong></section></div>
-      <section className="asin-history-card"><div className="asin-history-timeline-head"><div><h2>Reversed ASIN / parent merges</h2><p>{rows.length} matching records · newest reversal first</p></div><div className="reversed-history-filters"><input aria-label="Search reversed merges" placeholder="Search SKU, ASIN, product or admin…" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/><select aria-label="Reversal status" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}><option value="all">All reversal history</option><option value="reversed">Currently reversed</option><option value="later">Updated after reversal</option></select></div></div>
+      <section className="asin-history-card"><div className="asin-history-timeline-head"><div><h2>Reversed ASIN / parent merges</h2><p>{rows.length} matching records · newest reversal first</p></div><div className="reversed-history-filters"><input aria-label="Search reversed merges" placeholder="Search ASIN…" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/><select aria-label="Reversal status" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}><option value="all">All reversal history</option><option value="reversed">Currently reversed</option><option value="later">Updated after reversal</option></select></div></div>
         {rows.slice((currentPage-1)*10,currentPage*10).map(c=>{
           const event = latestReversal(c);
           const product = data.run?.products.find(p=>p.sku === c.sku && p.asin === c.asin);

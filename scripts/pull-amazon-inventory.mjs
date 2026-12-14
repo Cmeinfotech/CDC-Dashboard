@@ -1,7 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
-import { amazonFetch, amazonEndpoint, amazonUrl } from '../services/amazonTransport.mjs';
+import { gunzipSync } from 'node:zlib';
+import { amazonFetch, amazonEndpoint, amazonUrl, reportDownloadUrl } from '../services/amazonTransport.mjs';
+import { boundedBytes } from '../services/boundedBody.mjs';
+import { parseInventoryPlanningReport } from '../services/inventoryRestock.mjs';
 import { assertAmazonStorage, purgeExpiredAmazonData } from '../services/amazonDataSecurity.mjs';
 import { captureSalesProfitStock } from '../services/salesProfitHistory.mjs';
 import { atomicJson, acquireLock, monitorRoot, readJson } from '../services/amazonMonitorStore.mjs';
@@ -27,7 +30,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let token;
 let tokenExpiresAt = 0;
 
-async function api(resource) {
+async function api(resource, init = {}) {
   if (!token || Date.now() >= tokenExpiresAt) {
     const response = await amazonFetch('https://api.amazon.com/auth/o2/token', {
       method: 'POST',
@@ -39,7 +42,7 @@ async function api(resource) {
     token = body.access_token;
     tokenExpiresAt = Date.now() + (Number(body.expires_in) - 60) * 1000;
   }
-  const response = await amazonFetch(amazonUrl(resource, amazonEndpoint(region)), { headers: { 'x-amz-access-token': token, 'user-agent': 'CDC-Sales-Dashboard/1.0 (Language=JavaScript)' } });
+  const response = await amazonFetch(amazonUrl(resource, amazonEndpoint(region)), { ...init, headers: { 'x-amz-access-token': token, 'content-type': 'application/json', 'user-agent': 'CDC-Sales-Dashboard/1.0 (Language=JavaScript)' } });
   const text = await response.text();
   let body;
   try { body = text ? JSON.parse(text) : null; } catch { throw Error('Amazon returned an invalid inventory response.'); }
@@ -48,6 +51,35 @@ async function api(resource) {
     throw Error(details || `Amazon inventory request failed (${response.status}).`);
   }
   return body;
+}
+
+async function pullInventoryPlanning() {
+  const reports = '/reports/2021-06-30';
+  const { reportId } = await api(`${reports}/reports`, {
+    method: 'POST',
+    body: JSON.stringify({ reportType: 'GET_FBA_INVENTORY_PLANNING_DATA', marketplaceIds: [marketplace] }),
+  });
+  if (!reportId) throw Error('Amazon did not return an inventory planning report ID.');
+  const deadline = Date.now() + 10 * 60_000;
+  let report;
+  do {
+    report = await api(`${reports}/reports/${encodeURIComponent(reportId)}`);
+    if (report.processingStatus === 'DONE') break;
+    if (!['IN_QUEUE', 'IN_PROGRESS'].includes(report.processingStatus)) throw Error(`Inventory planning report ${report.processingStatus}.`);
+    if (Date.now() >= deadline) throw Error('Inventory planning report timed out.');
+    await pause(20_000);
+  } while (true);
+  if (!report.reportDocumentId) throw Error('Amazon did not return an inventory planning document ID.');
+  const document = await api(`${reports}/documents/${encodeURIComponent(report.reportDocumentId)}`);
+  const response = await amazonFetch(reportDownloadUrl(document.url));
+  if (!response.ok) throw Error(`Inventory planning download failed (${response.status}).`);
+  let bytes = Buffer.from(await boundedBytes(response, 64 * 1024 * 1024));
+  if (document.compressionAlgorithm === 'GZIP') bytes = gunzipSync(bytes, { maxOutputLength: 128 * 1024 * 1024 });
+  const rows = parseInventoryPlanningReport(bytes.toString('utf8'));
+  await atomicJson(path.join(sourceFolder, 'inventory-planning.json'), {
+    marketplaceId: marketplace, pulledAt: new Date().toISOString(), reportId, rows,
+  });
+  console.log(`Amazon inventory planning: saved ${rows.length} rows.`);
 }
 
 try {
@@ -71,6 +103,10 @@ try {
   const catalog = latest ? await readJson(path.join(monitorRoot(),'runs',latest.id+'.json')) : null;
   await captureSalesProfitStock(catalog, inventoryData);
   console.log(JSON.stringify({ status: 'complete', dataset: 'FBA inventory', marketplaceId: marketplace, pulledAt, count: inventorySummaries.length }));
+  await pullInventoryPlanning().catch(error => {
+    console.warn(`Amazon inventory planning pull failed: ${error.message} Previous planning data was preserved.`);
+    if (process.argv.includes('--require-planning')) process.exitCode = 1;
+  });
 } finally {
   await release();
 }

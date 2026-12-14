@@ -4,7 +4,11 @@ import { ChartNoAxesCombined } from 'lucide-react';
 type Metric = { label: string; current: string | number; previous: string | number };
 type Props = { metrics: Metric[]; period: string; previousPeriod: string };
 
-const number = (value: string | number) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+const number = (value: string | number) => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const parsed = Number(value.replace(/,/g, '').trim());
+  return value.trim() && Number.isFinite(parsed) ? parsed : null;
+};
 const count = (value: string | number | null) => value == null ? 'Unavailable' : value.toLocaleString('en-US');
 
 export default function SalesProfitFulfillmentChart({ metrics, period, previousPeriod }: Props) {
@@ -12,8 +16,7 @@ export default function SalesProfitFulfillmentChart({ metrics, period, previousP
   const values = rows.flatMap(({ metric }) => metric ? [number(metric.current), number(metric.previous)] : []).filter((value): value is number => value != null);
   const max = Math.max(1, ...values);
   return <section className="sales-fulfillment-chart" aria-label="Fulfillment orders FBA versus FBM">
-    <header><div><span className="sales-fulfillment-icon"><ChartNoAxesCombined size={16} /></span><h3>Fulfillment Orders · FBA vs FBM</h3></div><div className="sales-fulfillment-legend"><span><i className="sales-bar-current" />Current</span><span><i className="sales-bar-previous" />Previous</span></div></header>
-    <div className="sales-fulfillment-periods"><span>Current: {period} · Previous: {previousPeriod}</span></div>
+    <header><div><span className="sales-fulfillment-icon"><ChartNoAxesCombined size={16} /></span><h3>Fulfillment Orders · FBA vs FBM</h3></div><div className="sales-fulfillment-legend"><span title={period}><i className="sales-bar-current" />Current</span><span title={previousPeriod}><i className="sales-bar-previous" />Previous</span></div></header>
     <div className="sales-fulfillment-bars">{rows.map(({ label, metric }) => {
       if (!metric) return null;
       const current = number(metric.current), previous = number(metric.previous);

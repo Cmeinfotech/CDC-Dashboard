@@ -1,8 +1,6 @@
-# vinext-starter
+# CDC Sales Analytics Dashboard
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+The dashboard runs on Vinext and uses MySQL through Drizzle. Amazon sync workers run on Node.js and store encrypted report files on disk.
 
 ## Prerequisites
 
@@ -28,7 +26,7 @@ npm run build
 
 ## CDC backend
 
-The dashboard now uses a Cloudflare D1 database (`DB`) instead of browser local storage.
+The CDC dashboard uses MySQL. The current baseline schema is in `database/cdc_mysql.sql`. The optional D1 example is independent of CDC.
 
 - `POST /api/uploads` validates and imports Product Catalog, Business Report, and Order Excel workbooks.
 - Every successful upload is an immutable snapshot. A new catalog is compared only with the latest previous catalog.
@@ -37,85 +35,20 @@ The dashboard now uses a Cloudflare D1 database (`DB`) instead of browser local 
 - `POST /api/tracking/merge` preserves a confirmed previous-to-current ASIN link in history.
 - Order imports intentionally exclude buyer contact and shipping-address fields.
 
-Generate a migration after schema changes with `npm run db:generate`. The checked-in `drizzle/0000_silky_jocasta.sql` initializes the current schema and must be applied to the deployment's D1 database.
+## Production deployment
 
-This starter does not use `wrangler.jsonc`.
-
-## Included Shape
-
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
-
-## Workspace Auth Headers
-
-Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
-
-The user ID is stable for the same user on the same Site and different across Sites. Email and name are intended for display or contact purposes.
-
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get("oai-authenticated-user-id");
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
-```
-
-## Optional Dispatch-Owned ChatGPT Sign-In
-
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
+1. Provision the Node.js host, HTTPS endpoint, encrypted persistent storage, and MySQL database. Review the deployment and Amazon data controls in `SECURITY_REVIEW.md`. Apply `database/cdc_mysql.sql` to a new empty CDC database. For an existing database, back it up and compare its schema with `db/schema.ts` before applying changes.
+2. Set the production service environment through the host's secret store. Configure `APP_ORIGIN` to the exact HTTPS origin. Configure dashboard authentication, database credentials, the remote MySQL CA, and the Amazon integration. Enable the existing security, database encryption, and retention flags only after the corresponding controls are verified. Keep the Amazon data key and dashboard session secret stable across deployment and backup restores.
+3. Run `npm ci` and `npm test` from the source root. Start the built application with `npm start` using the approved production environment. Keep the source scripts and their runtime available on the sync host.
+4. Restore the authorized MySQL backup and encrypted report storage if migrating hosts. Confirm the runtime working directory and persistent paths used for `outputs/amazon-cdc`, `AMAZON_MONITOR_DATA_DIR`, and the dashboard user store. Run `node scripts/check-amazon-database-sync.mjs` with the same environment as the dashboard to check CDC snapshot counts without writing data.
+5. Schedule `npm run amazon:auto-sync -- --interval-minutes 1440 --timezone Asia/Kolkata` once per day on the deployment host if daily morning refresh is required. Use a single scheduler, run from the project root, and pass the production environment to the worker. Verify a completed run, including the Dashboard database job, and check the dashboard's last-update timestamp. A schedule on a development workstation tracks only that workstation's worker.
+6. On the deployed HTTPS URL, verify anonymous requests reach sign-in, authorized login works, and Sales Analytics, Orders, Sales & Profit, Inventory, and Account Health load. Compare two date ranges and one product selection against known data. Shipment cards use the previous calendar year. Fulfillment Orders uses the selected range.
 
 ## Useful Commands
 
 - `npm run dev`: start local development
 - `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+- `npm test`: build the production bundle and run the automated test suite
 - `npm run amazon:sync`: manually refresh the Amazon catalog, listings, and Account Health.
 - `npm run amazon:auto-sync:configure`: save the automatic-sync status. On Windows, run `scripts/install-amazon-auto-sync-task.ps1` once to create the daily Task Scheduler job. The worker runs sequentially, preserves the existing encrypted data on a failed pull, and does not run overlapping syncs.
 - `npm run amazon:reset-pull-data`: clear only saved Amazon pull storage. It does not delete dashboard Excel uploads or the application database.
@@ -125,7 +58,7 @@ actions tied to the current ChatGPT user. Leave public content anonymous.
 ## Learn More
 
 - [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+- [Drizzle MySQL Guide](https://orm.drizzle.team/docs/get-started/mysql-new)
 
 Sales & Profit uses the saved Amazon SP-API order reports and latest catalog snapshot, rather than the reference workbook. Open Sales & Profit below Amazon Account Health, choose dates, and use **Pull latest from Amazon** to refresh orders, financial transactions and listings. Scheduled Amazon sync also refreshes financial transactions for the last 60 days. Manual pulls include the preceding comparison period.
 
